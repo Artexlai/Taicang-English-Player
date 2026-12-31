@@ -1,37 +1,16 @@
 Gitee token owner: artexlai, target repo: artexlai/Taicang-English-Player, tag: v1.5
 remote: Powered by [01;33mGITEE.COM [0m[1.1.27]        
-remote: Set trace flag 3b4914ad        
+remote: Set trace flag fe4090b3        
 To https://gitee.com/artexlai/Taicang-English-Player.git
- ! [remote rejected] HEAD -> main (shallow update not allowed)
- ! [remote rejected] HEAD -> master (shallow update not allowed)
-error: failed to push some refs to 'https://gitee.com/artexlai/Taicang-English-Player.git'
+ * [new branch]      HEAD -> main
+ * [new branch]      HEAD -> master
 remote: Powered by [01;33mGITEE.COM [0m[1.1.27]        
-remote: Set trace flag e244acb7        
+remote: Set trace flag db4d8da0        
 To https://gitee.com/artexlai/Taicang-English-Player.git
- ! [remote rejected] v1.5 -> v1.5 (shallow update not allowed)
-error: failed to push some refs to 'https://gitee.com/artexlai/Taicang-English-Player.git'
+ * [new tag]         v1.5 -> v1.5
 Traceback (most recent call last):
   File "<string>", line 1, in <module>
     import sys,json; print(json.load(sys.stdin).get("id") or "")
                            ^^^^^^^^^^^^^^^^^^^^^^^^
 AttributeError: 'NoneType' object has no attribute 'get'
-curl: (22) The requested URL returned error: 400
-Traceback (most recent call last):
-  File "<string>", line 1, in <module>
-    import sys,json; print(json.load(sys.stdin).get("id") or "")
-                           ~~~~~~~~~^^^^^^^^^^^
-  File "/usr/lib/python3.14/json/__init__.py", line 298, in load
-    return loads(fp.read(),
-        cls=cls, object_hook=object_hook,
-        parse_float=parse_float, parse_int=parse_int,
-        parse_constant=parse_constant, object_pairs_hook=object_pairs_hook, **kw)
-  File "/usr/lib/python3.14/json/__init__.py", line 352, in loads
-    return _default_decoder.decode(s)
-           ~~~~~~~~~~~~~~~~~~~~~~~^^^
-  File "/usr/lib/python3.14/json/decoder.py", line 345, in decode
-    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
-               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
-  File "/usr/lib/python3.14/json/decoder.py", line 363, in raw_decode
-    raise JSONDecodeError("Expecting value", s, err.value) from None
-json.decoder.JSONDecodeError: Expecting value: line 2 column 1 (char 1)
-Failed to create/find Gitee release: 
+Gitee mirror synced: artexlai/Taicang-English-Player v1.5 taicang-english-player-1.5.apk
