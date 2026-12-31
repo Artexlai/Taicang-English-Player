@@ -1,0 +1,30 @@
+# Gradle
+/.gradle/
+/build/
+**/build/
+
+# Local config (machine-specific SDK path)
+/local.properties
+/signing.properties
+
+# IDE
+/.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.DS_Store
+
+# Captures / profiling
+/captures/
+*.hprof
+
+# Keystores
+*.jks
+*.keystore
+
+# Local build artifacts
+/dist/
+
+# OS
+Thumbs.db

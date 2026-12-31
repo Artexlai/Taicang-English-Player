@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Keep the brand's warm paper palette even if the device is in night mode. -->
+    <style name="Theme.TimedMusicPlayer" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">@color/ink</item>
+        <item name="colorPrimaryVariant">@color/ink</item>
+        <item name="colorOnPrimary">@color/cream</item>
+        <item name="colorSecondary">@color/cinnabar</item>
+        <item name="colorSecondaryVariant">@color/cinnabar_dark</item>
+        <item name="colorOnSecondary">@color/white</item>
+        <item name="android:colorBackground">@color/cream</item>
+        <item name="colorSurface">@color/cream_card</item>
+        <item name="android:statusBarColor">@color/ink</item>
+        <item name="android:navigationBarColor">@color/cream_deep</item>
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:textColorSecondary">@color/ink_soft</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

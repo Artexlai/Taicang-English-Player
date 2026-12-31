@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ink">#FF26211E</color>
+    <color name="ink_soft">#FF4E453F</color>
+    <color name="ink_muted">#FF8A7F76</color>
+    <color name="cream">#FFF6F1E7</color>
+    <color name="cream_card">#FFFFFDF8</color>
+    <color name="cream_deep">#FFEDE5D8</color>
+    <color name="cinnabar">#FFC44536</color>
+    <color name="cinnabar_dark">#FFA63528</color>
+    <color name="gold">#FFC9A46A</color>
+    <color name="divider">#FFE6DDD0</color>
+    <color name="black">#FF1A1614</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="ic_launcher_background">#FFF6F1E7</color>
+</resources>

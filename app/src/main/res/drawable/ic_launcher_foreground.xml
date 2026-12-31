@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Timer arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,22 A32,32 0 1,1 30.5,30.5"
+        android:strokeWidth="6"
+        android:strokeColor="#FFA000"
+        android:strokeLineCap="round" />
+
+    <!-- Small arc accent -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M28,27 A32,32 0 0,1 33,23"
+        android:strokeWidth="5"
+        android:strokeColor="#FFA000"
+        android:strokeLineCap="round" />
+
+    <!-- Beamed eighth notes -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46,70c0,3.3 -2.7,6 -6,6s-6,-2.7 -6,-6 2.7,-6 6,-6 6,2.7 6,6z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M68,64c0,3.3 -2.7,6 -6,6s-6,-2.7 -6,-6 2.7,-6 6,-6 6,2.7 6,6z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M50,38h4v30h-4z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M66,32h4v30h-4z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M50,32h20v7h-20z" />
+</vector>
