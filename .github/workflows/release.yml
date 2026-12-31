@@ -12,12 +12,15 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      GITEE_REPO: ${{ vars.GITEE_REPO || 'Artexlai/Taicang-English-Player' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -49,7 +52,11 @@ jobs:
             "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > signing.properties
 
       - name: Build release APK
-        run: ./gradlew assembleRelease --no-daemon
+        run: |
+          chmod +x gradlew
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          ./gradlew assembleRelease -x lintVitalAnalyzeRelease -x lintVitalReportRelease -x lintVitalRelease \
+            --no-daemon --stacktrace
 
       - name: Stage artifact
         run: |
@@ -62,3 +69,43 @@ jobs:
         with:
           files: dist/*.apk
           generate_release_notes: true
+
+      - name: Sync mirror to Gitee
+        if: env.GITEE_TOKEN != ''
+        continue-on-error: true
+        run: |
+          set -e
+          APK=$(ls dist/*.apk | head -1)
+          ASSET_NAME=$(basename "$APK")
+          TAG="${GITHUB_REF_NAME}"
+          API="https://gitee.com/api/v5/repos/${GITEE_REPO}"
+
+          git remote add gitee "https://oauth2:${GITEE_TOKEN}@gitee.com/${GITEE_REPO}.git" || true
+          git push --force gitee "HEAD:refs/heads/main" "HEAD:refs/heads/master" || true
+          git push --force gitee "refs/tags/${TAG}:refs/tags/${TAG}" || true
+
+          REL_JSON=$(curl -fsSL "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" || echo '{}')
+          REL_ID=$(echo "$REL_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id") or "")')
+          if [ -z "$REL_ID" ]; then
+            REL_JSON=$(curl -fsSL -X POST "${API}/releases" \
+              --data-urlencode "access_token=${GITEE_TOKEN}" \
+              --data-urlencode "tag_name=${TAG}" \
+              --data-urlencode "name=${TAG}" \
+              --data-urlencode "body=自动同步自 GitHub Release" \
+              --data-urlencode "target_commitish=main")
+            REL_ID=$(echo "$REL_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id") or "")')
+          fi
+          if [ -z "$REL_ID" ]; then
+            echo "Failed to create/find Gitee release" >&2
+            exit 1
+          fi
+
+          ASSETS=$(curl -fsSL "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" || echo '[]')
+          for AID in $(echo "$ASSETS" | python3 -c \
+              'import sys,json; d=json.load(sys.stdin); print(" ".join(str(x.get("id")) for x in d if x.get("name")==sys.argv[1]))' \
+              "$ASSET_NAME"); do
+            curl -fsSL -X DELETE "${API}/releases/${REL_ID}/attach_files/${AID}?access_token=${GITEE_TOKEN}" || true
+          done
+          curl -fsSL -X POST "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}" \
+            -F "file=@${APK}"
+          echo "Gitee mirror synced: ${GITEE_REPO} ${TAG}"

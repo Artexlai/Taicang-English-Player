@@ -21,23 +21,27 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Optional self-update against the latest GitHub Release.
- * Disabled unless enableSelfUpdate=true and githubRepo are set in gradle.properties.
- * Store builds must keep this disabled because app stores forbid self-installed APKs.
+ * Optional self-update for direct distribution.
+ * Checks Gitee first (fast in mainland China) with GitHub as fallback, and picks
+ * the highest version among reachable sources so a lagging mirror never blocks updates.
+ * Store builds must keep enableSelfUpdate=false.
  */
 object UpdateChecker {
-    private class Release(val tag: String, val apkUrl: String)
+    private class Release(val tag: String, val apkUrl: String, val source: String)
+
+    private var lastCheckMs = 0L
 
     fun checkIfEnabled(activity: Activity) {
         if (!BuildConfig.ENABLE_SELF_UPDATE) return
-        val repo = BuildConfig.GITHUB_REPO.trim()
-        if (repo.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (now - lastCheckMs < 10 * 60 * 1000L) return
+        lastCheckMs = now
+
         CoroutineScope(Dispatchers.Main).launch {
-            val release = withContext(Dispatchers.IO) { fetchRelease(repo) } ?: return@launch
-            if (!isNewer(release.tag)) return@launch
+            val release = withContext(Dispatchers.IO) { fetchBestRelease() } ?: return@launch
             AlertDialog.Builder(activity)
                 .setTitle(R.string.update_found_title)
-                .setMessage(activity.getString(R.string.update_found_message, release.tag))
+                .setMessage(activity.getString(R.string.update_found_message, "${release.tag} (${release.source})"))
                 .setPositiveButton(R.string.update_now) { _, _ ->
                     CoroutineScope(Dispatchers.Main).launch {
                         val apk = withContext(Dispatchers.IO) { fetchApk(activity, release.apkUrl) }
@@ -53,24 +57,59 @@ object UpdateChecker {
         }
     }
 
-    private fun isNewer(tag: String): Boolean {
-        val remote = tag.trim().removePrefix("v").split(".").mapNotNull { it.toIntOrNull() }
-        val local = BuildConfig.VERSION_NAME.split(".").mapNotNull { it.toIntOrNull() }
-        if (remote.isEmpty()) return false
-        for (i in 0 until maxOf(remote.size, local.size)) {
-            val a = remote.getOrNull(i) ?: 0
-            val b = local.getOrNull(i) ?: 0
-            if (a != b) return a > b
+    private fun fetchBestRelease(): Release? {
+        val candidates = mutableListOf<Release>()
+        val giteeRepo = BuildConfig.GITEE_REPO.trim()
+        val githubRepo = BuildConfig.GITHUB_REPO.trim()
+        if (giteeRepo.isNotEmpty()) {
+            fetchRelease("https://gitee.com/api/v5/repos/$giteeRepo/releases/latest", "Gitee")
+                ?.let { candidates.add(it) }
         }
-        return false
+        if (githubRepo.isNotEmpty()) {
+            fetchRelease("https://api.github.com/repos/$githubRepo/releases/latest", "GitHub")
+                ?.let { candidates.add(it) }
+        }
+        var best: Release? = null
+        for (candidate in candidates) {
+            if (!isNewer(candidate.tag) || !isTrustedHost(candidate.apkUrl)) continue
+            val current = best
+            if (current == null || compareVersions(parseVersion(candidate.tag), parseVersion(current.tag)) > 0) {
+                best = candidate
+            }
+        }
+        return best
     }
 
-    private fun fetchRelease(repo: String): Release? {
-        val connection = (URL("https://api.github.com/repos/$repo/releases/latest").openConnection()
-            as HttpURLConnection).apply {
+    private fun parseVersion(tag: String): List<Int> =
+        tag.trim().removePrefix("v").split(".").mapNotNull { it.toIntOrNull() }
+
+    private fun compareVersions(a: List<Int>, b: List<Int>): Int {
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val left = a.getOrNull(i) ?: 0
+            val right = b.getOrNull(i) ?: 0
+            if (left != right) return left.compareTo(right)
+        }
+        return 0
+    }
+
+    private fun isNewer(tag: String): Boolean {
+        val remote = parseVersion(tag)
+        if (remote.isEmpty()) return false
+        return compareVersions(remote, parseVersion(BuildConfig.VERSION_NAME)) > 0
+    }
+
+    private fun isTrustedHost(url: String): Boolean {
+        val host = runCatching { URL(url).host.lowercase() }.getOrNull() ?: return false
+        return host == "gitee.com" || host == "github.com" ||
+            host.endsWith(".gitee.com") || host.endsWith(".github.com") ||
+            host.endsWith("githubusercontent.com")
+    }
+
+    private fun fetchRelease(apiUrl: String, source: String): Release? {
+        val connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000
             readTimeout = 8000
-            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Accept", "application/vnd.github+json, application/json")
             setRequestProperty("User-Agent", "TaicangEnglishPlayer")
         }
         return try {
@@ -81,12 +120,14 @@ object UpdateChecker {
             var downloadUrl = ""
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
-                if (asset.optString("name", "").endsWith(".apk", ignoreCase = true)) {
+                val name = asset.optString("name", "")
+                if (name.endsWith(".apk", ignoreCase = true)) {
                     downloadUrl = asset.optString("browser_download_url", "")
-                    break
+                        .ifEmpty { asset.optString("download_url", "") }
+                    if (downloadUrl.isNotEmpty()) break
                 }
             }
-            if (tag.isEmpty() || downloadUrl.isEmpty()) null else Release(tag, downloadUrl)
+            if (tag.isEmpty() || downloadUrl.isEmpty()) null else Release(tag, downloadUrl, source)
         } catch (_: Exception) {
             null
         } finally {
@@ -96,9 +137,10 @@ object UpdateChecker {
 
     private fun fetchApk(context: Context, url: String): File? {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10000
-            readTimeout = 30000
+            connectTimeout = 15000
+            readTimeout = 90000
             setRequestProperty("User-Agent", "TaicangEnglishPlayer")
+            instanceFollowRedirects = true
         }
         return try {
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
