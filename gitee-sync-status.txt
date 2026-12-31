@@ -1,16 +1,17 @@
-Gitee token owner: artexlai, target repo: artexlai/Taicang-English-Player, tag: v1.6
+Gitee token owner: artexlai, target repo: artexlai/Taicang-English-Player, tag: v1.7
 remote: Powered by [01;33mGITEE.COM [0m[1.1.27]        
-remote: Set trace flag 7e4446b2        
+remote: Set trace flag 28438dbe        
 To https://gitee.com/artexlai/Taicang-English-Player.git
-   5ffc13a..c36eea1  HEAD -> main
-   5ffc13a..c36eea1  HEAD -> master
+   c36eea1..8d016f9  HEAD -> main
+   c36eea1..8d016f9  HEAD -> master
 remote: Powered by [01;33mGITEE.COM [0m[1.1.27]        
-remote: Set trace flag ec4d6982        
+remote: Set trace flag 3b439bbe        
 To https://gitee.com/artexlai/Taicang-English-Player.git
- * [new tag]         v1.6 -> v1.6
+ * [new tag]         v1.7 -> v1.7
 Traceback (most recent call last):
   File "<string>", line 1, in <module>
     import sys,json; print(json.load(sys.stdin).get("id") or "")
                            ^^^^^^^^^^^^^^^^^^^^^^^^
 AttributeError: 'NoneType' object has no attribute 'get'
-Gitee mirror synced: artexlai/Taicang-English-Player v1.6 taicang-english-player-1.6.apk
+curl: (56) Recv failure: Connection reset by peer
+Gitee mirror synced: artexlai/Taicang-English-Player v1.7 taicang-english-player-1.7.apk
