@@ -1,0 +1,73 @@
+name: Mirror latest release APK to Gitee
+
+# 兜底补偿：发版主流程若因 Gitee 接口不稳定没能把 APK 传上去，
+# 这个任务会检查 Gitee 最新 Release 是否缺当前版本的 APK，缺则补传。
+# 运行频率不高（每 6 小时一次 + 手动触发），失败也无副作用，可反复执行。
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Ensure Gitee latest release has APK
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: artexlai/Taicang-English-Player
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -u
+          if [ -z "${GITEE_TOKEN}" ]; then echo "GITEE_TOKEN not configured"; exit 0; fi
+          API="https://gitee.com/api/v5/repos/${GITEE_REPO}"
+          GH="https://api.github.com/repos/${GH_REPO}"
+          REL=$(curl -sS --connect-timeout 10 --max-time 30 "${GH}/releases/latest")
+          TAG=$(echo "$REL" | python3 -c 'import sys,json; print((json.load(sys.stdin) or {}).get("tag_name",""))')
+          ASSET=$(echo "$REL" | python3 -c 'import sys,json; d=json.load(sys.stdin) or {}; a=[x.get("name","") for x in d.get("assets",[]) if x.get("name","").endswith(".apk")]; print(a[0] if a else "")')
+          URL=$(echo "$REL" | python3 -c 'import sys,json; d=json.load(sys.stdin) or {}; a=[x.get("browser_download_url","") for x in d.get("assets",[]) if x.get("name","").endswith(".apk")]; print(a[0] if a else "")')
+          echo "GitHub latest: ${TAG} / ${ASSET}"
+          if [ -z "$TAG" ] || [ -z "$ASSET" ] || [ -z "$URL" ]; then echo "no release asset found"; exit 0; fi
+
+          REL_JSON=$(curl -sS --connect-timeout 10 --max-time 30 "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" 2>/dev/null || echo '{}')
+          if echo "$REL_JSON" | grep -q "\"name\":\"${ASSET}\""; then
+            echo "Gitee already has ${ASSET} on ${TAG}, nothing to do."
+            exit 0
+          fi
+
+          curl -sS -L --connect-timeout 10 --max-time 180 -o "/tmp/${ASSET}" "${URL}"
+          ls -l "/tmp/${ASSET}"
+
+          REL_ID=""
+          for i in 1 2 3; do
+            REL_ID=$(echo "$REL_JSON" | python3 -c 'import sys,json; d=json.load(sys.stdin) or {}; print(d.get("id") or "")' 2>/dev/null || true)
+            [ -n "$REL_ID" ] && break
+            curl -sS --connect-timeout 10 --max-time 40 -o /tmp/create_rel.out -w "create release -> HTTP %{http_code}\n" -X POST "${API}/releases" \
+              --data-urlencode "access_token=${GITEE_TOKEN}" \
+              --data-urlencode "tag_name=${TAG}" \
+              --data-urlencode "name=${TAG}" \
+              --data-urlencode "body=自动同步自 GitHub Release" \
+              --data-urlencode "target_commitish=main" || true
+            sleep 4
+            REL_JSON=$(curl -sS --connect-timeout 10 --max-time 30 "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" 2>/dev/null || echo '{}')
+          done
+          if [ -z "$REL_ID" ]; then echo "cannot find/create Gitee release ${TAG}"; exit 1; fi
+
+          for i in 1 2 3 4 5; do
+            CODE=$(curl -sS --connect-timeout 10 --max-time 150 -o /tmp/upload.out -w "%{http_code}" -X POST \
+              "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}" \
+              -F "file=@/tmp/${ASSET}" || echo "000")
+            echo "attach attempt ${i} -> HTTP ${CODE} $(head -c 160 /tmp/upload.out 2>/dev/null | tr '\n' ' ')"
+            if [ "$CODE" = "201" ] || [ "$CODE" = "200" ]; then
+              sleep 2
+              CHECK=$(curl -sS --connect-timeout 10 --max-time 30 "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" 2>/dev/null || echo '[]')
+              if echo "$CHECK" | grep -q "${ASSET}"; then echo "Gitee attachment verified: ${ASSET}"; exit 0; fi
+            fi
+            sleep 5
+          done
+          echo "Gitee attachment upload failed after retries"; exit 1
