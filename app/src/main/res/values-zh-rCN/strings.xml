@@ -140,4 +140,24 @@
     <string name="update_later">稍后</string>
     <string name="update_download_failed">更新包下载失败，请检查网络后重试</string>
     <string name="update_allow_install">请先允许本应用安装未知来源应用</string>
+
+    <!-- Listening statistics -->
+    <string name="stats_title">播放统计</string>
+    <string name="stats_button">播放统计</string>
+    <string name="stats_today">今日</string>
+    <string name="stats_week">本周</string>
+    <string name="stats_month">本月</string>
+    <string name="stats_total_label">累计播放时长</string>
+    <string name="stats_summary_format">播放 %1$d 次 · 活跃 %2$d 天</string>
+    <string name="stats_trend_day">近 7 天时长趋势</string>
+    <string name="stats_trend_month">近 4 周时长趋势</string>
+    <string name="stats_folders_title">各音频目录播放次数</string>
+    <string name="stats_empty">暂无播放记录，开始播放后会自动统计</string>
+    <string name="stats_clear">清空统计</string>
+    <string name="stats_clear_confirm">确定清空全部播放统计吗？此操作不可恢复。</string>
+    <string name="stats_cleared">统计已清空</string>
+    <string name="stats_plays_format">%1$d 次</string>
+    <string name="stats_duration_hm">%1$d 小时 %2$d 分</string>
+    <string name="stats_duration_ms">%1$d 分 %2$d 秒</string>
+    <string name="stats_duration_seconds">%1$d 秒</string>
 </resources>

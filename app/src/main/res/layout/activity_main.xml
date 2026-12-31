@@ -6,40 +6,6 @@
     android:background="@color/cream"
     android:orientation="vertical">
 
-    <!-- Compact settings entry, no dark toolbar -->
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="40dp"
-        android:paddingStart="14dp"
-        android:paddingEnd="14dp">
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnSettings"
-            style="@style/Widget.MaterialComponents.Button"
-            android:layout_width="wrap_content"
-            android:layout_height="30dp"
-            android:layout_gravity="center_vertical|end"
-            android:contentDescription="@string/action_settings"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:text="@string/action_settings"
-            android:textAllCaps="false"
-            android:textColor="@color/white"
-            android:textSize="13sp"
-            android:textStyle="bold"
-            app:backgroundTint="@color/cinnabar"
-            app:cornerRadius="15dp"
-            app:icon="@android:drawable/ic_menu_manage"
-            app:iconGravity="textStart"
-            app:iconPadding="4dp"
-            app:iconSize="15dp"
-            app:iconTint="@color/white" />
-
-    </FrameLayout>
-
     <androidx.core.widget.NestedScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -274,6 +240,62 @@
                 </LinearLayout>
 
             </com.google.android.material.card.MaterialCardView>
+
+            <!-- Statistics & settings side by side below the schedule strip -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnStats"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:contentDescription="@string/stats_button"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:text="@string/stats_button"
+                    android:textAllCaps="false"
+                    android:textColor="@color/cinnabar_dark"
+                    android:textSize="13sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="10dp"
+                    app:icon="@drawable/ic_stats"
+                    app:iconGravity="textStart"
+                    app:iconPadding="6dp"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/cinnabar_dark"
+                    app:strokeColor="@color/cinnabar" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSettings"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:contentDescription="@string/action_settings"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:text="@string/action_settings"
+                    android:textAllCaps="false"
+                    android:textColor="@color/cinnabar_dark"
+                    android:textSize="13sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="10dp"
+                    app:icon="@android:drawable/ic_menu_manage"
+                    app:iconGravity="textStart"
+                    app:iconPadding="6dp"
+                    app:iconSize="16dp"
+                    app:iconTint="@color/cinnabar_dark"
+                    app:strokeColor="@color/cinnabar" />
+
+            </LinearLayout>
 
             <!-- Developer attribution & advertisement -->
             <com.google.android.material.card.MaterialCardView

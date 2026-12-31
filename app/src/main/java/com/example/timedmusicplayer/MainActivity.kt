@@ -129,6 +129,7 @@ class MainActivity : AppCompatActivity() {
                 }
             })
             btnPlaylist.setOnClickListener { UiHelpers.showPlaylistDialog(this@MainActivity, service) }
+            btnStats.setOnClickListener { startActivity(Intent(this@MainActivity, StatsActivity::class.java)) }
             btnSettings.setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
             btnScheduleQuick.setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
             btnVisitBlog.setOnClickListener { UiHelpers.openBlog(this@MainActivity) }

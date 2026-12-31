@@ -37,6 +37,7 @@ import com.example.timedmusicplayer.util.AudioFormats
 import com.example.timedmusicplayer.util.NaturalOrderComparator
 import com.example.timedmusicplayer.util.PrefsStore
 import com.example.timedmusicplayer.util.ScheduleAlarmManager
+import com.example.timedmusicplayer.util.StatsStore
 import java.io.File
 import kotlin.random.Random
 
@@ -50,6 +51,7 @@ class MusicService : Service() {
     private val localBinder = LocalBinder()
     private val uiHandler = Handler(Looper.getMainLooper())
     private lateinit var store: PrefsStore
+    private lateinit var statsStore: StatsStore
 
     private var exo: ExoPlayer? = null
     private var exoListener: Player.Listener? = null
@@ -68,6 +70,10 @@ class MusicService : Service() {
 
     private var tickTask: Runnable? = null
     private var checkpointTask: Runnable? = null
+
+    private var statsLastWallMs = 0L
+    private var statsLastFolderKey = ""
+    private var statsLastFolderPlayMs = 0L
 
     /** True while the user or a schedule intends audio to be playing. */
     private var playbackWanted = false
@@ -95,6 +101,7 @@ class MusicService : Service() {
         super.onCreate()
         isRunning = true
         store = PrefsStore(this)
+        statsStore = StatsStore(this)
         setupNotificationChannel()
         loadLibrary()
         ScheduleAlarmManager.rescheduleAll(this)
@@ -230,12 +237,14 @@ class MusicService : Service() {
     }
 
     private fun collectTracks(folder: MusicFolder, mediaPaths: Map<String, Uri>): List<TrackItem> {
+        val folderKey = folder.treeUri.ifEmpty { folder.filePath }
+        val folderName = folder.displayName
         return if (folder.isFilesystem) {
             val root = File(folder.filePath.ifEmpty { folder.treeUri.removePrefix("file://") })
             if (!root.exists() || !root.isDirectory) emptyList()
             else {
                 val result = mutableListOf<TrackItem>()
-                walkDirectory(root, "", result, mediaPaths)
+                walkDirectory(root, "", result, mediaPaths, folderKey, folderName)
                 result
             }
         } else {
@@ -244,7 +253,7 @@ class MusicService : Service() {
                     ?: return emptyList()
                 if (!root.exists() || !root.isDirectory) return emptyList()
                 val result = mutableListOf<TrackItem>()
-                walkDocumentTree(root, "", result)
+                walkDocumentTree(root, "", result, folderKey, folderName)
                 result
             } catch (e: Exception) {
                 Log.e(TAG, "SAF folder inaccessible: ${folder.treeUri}", e)
@@ -257,14 +266,16 @@ class MusicService : Service() {
         dir: File,
         relativePrefix: String,
         output: MutableList<TrackItem>,
-        mediaPaths: Map<String, Uri>
+        mediaPaths: Map<String, Uri>,
+        folderKey: String,
+        folderName: String
     ) {
         val entries = try { dir.listFiles() } catch (_: Exception) { null } ?: return
         for (entry in entries) {
             try {
                 val rel = if (relativePrefix.isEmpty()) entry.name else "$relativePrefix/${entry.name}"
                 if (entry.isDirectory) {
-                    walkDirectory(entry, rel, output, mediaPaths)
+                    walkDirectory(entry, rel, output, mediaPaths, folderKey, folderName)
                 } else if (entry.length() > 0L && AudioFormats.looksLikeAudio("audio/x-local", entry.name)) {
                     val path = entry.absolutePath
                     val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -275,7 +286,9 @@ class MusicService : Service() {
                             uri = uri,
                             sortKey = rel.lowercase(),
                             displayName = rel,
-                            filePath = path
+                            filePath = path,
+                            folderKey = folderKey,
+                            folderName = folderName
                         )
                     )
                 }
@@ -285,7 +298,13 @@ class MusicService : Service() {
         }
     }
 
-    private fun walkDocumentTree(dir: DocumentFile, relativePrefix: String, output: MutableList<TrackItem>) {
+    private fun walkDocumentTree(
+        dir: DocumentFile,
+        relativePrefix: String,
+        output: MutableList<TrackItem>,
+        folderKey: String,
+        folderName: String
+    ) {
         val children = try { dir.listFiles() } catch (e: Exception) {
             Log.w(TAG, "Cannot list ${dir.name}: ${e.message}")
             return
@@ -295,9 +314,17 @@ class MusicService : Service() {
             val rel = if (relativePrefix.isEmpty()) name else "$relativePrefix/$name"
             try {
                 if (child.isDirectory) {
-                    walkDocumentTree(child, rel, output)
+                    walkDocumentTree(child, rel, output, folderKey, folderName)
                 } else if (child.length() != 0L && AudioFormats.looksLikeAudio(child.type, name)) {
-                    output.add(TrackItem(uri = child.uri, sortKey = rel.lowercase(), displayName = rel))
+                    output.add(
+                        TrackItem(
+                            uri = child.uri,
+                            sortKey = rel.lowercase(),
+                            displayName = rel,
+                            folderKey = folderKey,
+                            folderName = folderName
+                        )
+                    )
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Skip unreadable $rel: ${e.message}")
@@ -340,13 +367,18 @@ class MusicService : Service() {
             }
 
             override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
+                if (!ready && isPlaying) flushStats(false)
                 isPlaying = ready
                 if (!ready && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
                     reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
                 ) {
                     playbackWanted = false
                 }
-                if (ready) holdWakeLock() else {
+                if (ready) {
+                    holdWakeLock()
+                    flushStats(countFolderStart = true)
+                } else {
+                    statsLastWallMs = 0L
                     dropWakeLock()
                     persistPosition()
                 }
@@ -355,10 +387,12 @@ class MusicService : Service() {
             }
 
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                if (isPlaying) flushStats(false)
                 activeIndex = p.currentMediaItemIndex
                 errorIndex = -1
                 errorAttempts = 0
                 persistPosition()
+                if (isPlaying) flushStats(countFolderStart = true)
                 broadcastStatus()
                 refreshNotification()
             }
@@ -405,6 +439,7 @@ class MusicService : Service() {
             isPlaying = true
             holdWakeLock()
             startTimers()
+            flushStats(countFolderStart = true)
             broadcastStatus()
             refreshNotification()
         } catch (e: Exception) {
@@ -551,9 +586,11 @@ class MusicService : Service() {
     }
 
     fun pause() {
+        flushStats(false)
         playbackWanted = false
         exo?.playWhenReady = false
         isPlaying = false
+        statsLastWallMs = 0L
         persistPosition()
         dropWakeLock()
         stopTimers()
@@ -574,11 +611,13 @@ class MusicService : Service() {
         p.playWhenReady = true
         holdWakeLock()
         startTimers()
+        flushStats(countFolderStart = true)
         refreshNotification()
         broadcastStatus()
     }
 
     fun stopPlayback(stopService: Boolean = false) {
+        flushStats(false)
         persistPosition()
         stopTimers()
         exo?.let { p ->
@@ -589,6 +628,7 @@ class MusicService : Service() {
         dropWakeLock()
         playbackWanted = false
         isPlaying = false
+        statsLastWallMs = 0L
         activeIndex = -1
         consecutiveErrors = 0
         errorIndex = -1
@@ -643,6 +683,7 @@ class MusicService : Service() {
 
     private fun startTimers() {
         stopTimers()
+        statsLastWallMs = System.currentTimeMillis()
         tickTask = object : Runnable {
             override fun run() {
                 if (isPlaying) {
@@ -657,6 +698,7 @@ class MusicService : Service() {
             override fun run() {
                 if (isPlaying) {
                     persistPosition()
+                    flushStats(false)
                     uiHandler.postDelayed(this, 3000L)
                 }
             }
@@ -739,6 +781,52 @@ class MusicService : Service() {
     private fun refreshNotification() {
         if (!foregroundActive) return
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun currentFolder(): Pair<String, String> {
+        val track = trackList.getOrNull(activeIndex)
+        if (track != null) {
+            if (track.folderKey.isNotEmpty()) {
+                return track.folderKey to track.folderName.ifEmpty { StatsStore.DEFAULT_FOLDER_NAME }
+            }
+            if (track.filePath.isNotEmpty()) {
+                val matched = folderList.firstOrNull { folder ->
+                    folder.filePath.isNotEmpty() && track.filePath.startsWith(folder.filePath)
+                }
+                if (matched != null) {
+                    return (matched.treeUri.ifEmpty { matched.filePath }) to
+                        matched.displayName.ifEmpty { StatsStore.DEFAULT_FOLDER_NAME }
+                }
+            }
+        }
+        val first = folderList.firstOrNull()
+        return if (first != null) {
+            (first.treeUri.ifEmpty { first.filePath }) to
+                first.displayName.ifEmpty { StatsStore.DEFAULT_FOLDER_NAME }
+        } else StatsStore.DEFAULT_FOLDER_KEY to StatsStore.DEFAULT_FOLDER_NAME
+    }
+
+    /**
+     * Flushes elapsed real playback time since the previous checkpoint and counts
+     * a folder play when playback starts or moves into a different folder.
+     */
+    private fun flushStats(countFolderStart: Boolean = false) {
+        if (!::statsStore.isInitialized) return
+        val now = System.currentTimeMillis()
+        val (key, name) = currentFolder()
+        val delta = if (isPlaying && statsLastWallMs > 0L) {
+            (now - statsLastWallMs).coerceIn(0L, 6000L)
+        } else 0L
+        val shouldCount = countFolderStart && isPlaying &&
+            (key != statsLastFolderKey || now - statsLastFolderPlayMs > 60_000L)
+        if (delta > 0L || shouldCount) {
+            statsStore.record(delta, key, name, shouldCount)
+            if (shouldCount) {
+                statsLastFolderKey = key
+                statsLastFolderPlayMs = now
+            }
+        }
+        statsLastWallMs = if (isPlaying) now else 0L
     }
 
     private fun positionNow(): Long = try { exo?.currentPosition ?: 0L } catch (_: Exception) { 0L }

@@ -10,5 +10,9 @@ data class TrackItem(
     /** Human-friendly title, e.g. "Unit01/1.mp3" or "1.mp3". */
     val displayName: String = "",
     /** Absolute path for file-system based folders; empty for SAF tracks. */
-    val filePath: String = ""
+    val filePath: String = "",
+    /** Stable identifier of the root folder chosen by the user, for statistics. */
+    val folderKey: String = "",
+    /** Display name of the root folder, for statistics. */
+    val folderName: String = ""
 )

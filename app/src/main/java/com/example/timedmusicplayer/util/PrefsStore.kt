@@ -197,7 +197,9 @@ class PrefsStore(context: Context) {
                         .takeIf { it.isNotEmpty() }?.let { Uri.parse(it) },
                     sortKey = o.optString("k", o.optString("sortKey", "")),
                     displayName = o.optString("n", o.optString("displayName", "")),
-                    filePath = o.optString("p", o.optString("filePath", ""))
+                    filePath = o.optString("p", o.optString("filePath", "")),
+                    folderKey = o.optString("fk", ""),
+                    folderName = o.optString("fn", "")
                 )
             }
         } catch (_: Exception) {
@@ -214,6 +216,8 @@ class PrefsStore(context: Context) {
                     .put("k", it.sortKey)
                     .put("n", it.displayName)
                     .put("p", it.filePath)
+                    .put("fk", it.folderKey)
+                    .put("fn", it.folderName)
             )
         }
         sp.edit()
