@@ -130,6 +130,7 @@ class MusicService : Service() {
     fun getTracks(): List<TrackItem> = trackList.toList()
     fun getTrackCount(): Int = trackList.size
     fun getPlayMode(): Int = store.playMode
+    fun getStatus(): ServiceStatus = currentStatus()
 
     fun setPlayMode(mode: Int) {
         store.playMode = mode
@@ -172,6 +173,7 @@ class MusicService : Service() {
         if (trackList.isNotEmpty() && exo != null && !isPlaying) {
             prepareQueue(activeIndex, resumePosition(), autoPlay = false)
         }
+        broadcastStatus()
     }
 
     fun rescanFolders(): Int {
@@ -745,18 +747,24 @@ class MusicService : Service() {
         if (d == C.TIME_UNSET) 0L else d
     } catch (_: Exception) { 0L }
 
-    private fun broadcastStatus() {
-        statusListener?.invoke(
-            ServiceStatus(
-                isPlaying = isPlaying,
-                currentPositionMs = positionNow(),
-                durationMs = durationNow(),
-                currentIndex = activeIndex,
-                totalCount = trackList.size,
-                currentTitle = trackList.getOrNull(activeIndex)?.displayName ?: "",
-                playMode = store.playMode
-            )
+    private fun currentStatus(): ServiceStatus {
+        val index = if (isPlaying) {
+            try { exo?.currentMediaItemIndex?.takeIf { it >= 0 } } catch (_: Exception) { null }
+        } else null
+        val effectiveIndex = index ?: activeIndex
+        return ServiceStatus(
+            isPlaying = isPlaying,
+            currentPositionMs = positionNow(),
+            durationMs = durationNow(),
+            currentIndex = effectiveIndex,
+            totalCount = trackList.size,
+            currentTitle = trackList.getOrNull(effectiveIndex)?.displayName.orEmpty(),
+            playMode = store.playMode
         )
+    }
+
+    private fun broadcastStatus() {
+        statusListener?.invoke(currentStatus())
     }
 
     private fun TrackItem.key(): String = filePath.ifEmpty { uri?.toString().orEmpty() }

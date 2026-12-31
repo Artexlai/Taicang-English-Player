@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity() {
             bound = true
             service?.statusListener = { state -> runOnUiThread { render(state) } }
             service?.loadLibrary()
+            service?.getStatus()?.let { render(it) }
             refreshSummary()
         }
 
@@ -68,6 +69,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        service?.getStatus()?.let { render(it) }
         refreshSummary()
         fitCover()
     }
@@ -152,12 +154,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun render(state: MusicService.ServiceStatus) {
         showMode(state.playMode)
+        val hasLibrary = state.totalCount > 0
         val title = state.currentTitle
-        ui.tvSongTitle.text = title.substringAfterLast("/").ifEmpty { getString(R.string.playback_status_idle) }
+        val shortTitle = title.substringAfterLast("/")
+        ui.tvSongTitle.text = when {
+            shortTitle.isNotEmpty() -> shortTitle
+            hasLibrary -> getString(R.string.track_count_format, state.totalCount)
+            else -> getString(R.string.playback_status_idle)
+        }
         val folder = title.substringBeforeLast("/").takeIf { title.contains("/") }.orEmpty()
-        val counter = if (state.totalCount > 0 && state.currentIndex >= 0) {
-            getString(R.string.playback_status_format, state.currentIndex + 1, state.totalCount)
-        } else getString(R.string.track_count_empty)
+        val counter = when {
+            hasLibrary && state.currentIndex >= 0 ->
+                getString(R.string.playback_status_format, state.currentIndex + 1, state.totalCount)
+            hasLibrary -> getString(R.string.track_count_format, state.totalCount)
+            else -> getString(R.string.track_count_empty)
+        }
         ui.tvSongSub.text = if (folder.isNotEmpty()) "$folder · $counter" else counter
 
         ui.ivPlayPause.setImageResource(
