@@ -116,7 +116,7 @@ jobs:
               for AID in $(echo "$ASSETS" | python3 -c 'import sys,json; d=json.load(sys.stdin) or []; print(" ".join(str(x.get("id")) for x in d if x.get("name")==sys.argv[1]))' "$ASSET_NAME" 2>/dev/null || true); do
                 curl -sS --connect-timeout 10 --max-time 40 -X DELETE "${API}/releases/${REL_ID}/attach_files/${AID}?access_token=${GITEE_TOKEN}" >/dev/null || true
               done
-              CODE=$(curl -sS --connect-timeout 10 --max-time 150 -o upload.out -w "%{http_code}" -X POST "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}" -F "file=@${APK}" || echo "000")
+              CODE=$(curl -sS --connect-timeout 10 --max-time 150 -o upload.out -w "%{http_code}" -X POST "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}" -H "Expect:" -F "file=@${APK}" || echo "000")
               echo "attach attempt ${i} -> HTTP ${CODE} $(head -c 160 upload.out 2>/dev/null | tr '\n' ' ')"
               if [ "$CODE" = "201" ] || [ "$CODE" = "200" ]; then
                 sleep 2
