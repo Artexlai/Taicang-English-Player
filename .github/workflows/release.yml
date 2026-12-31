@@ -16,6 +16,8 @@ jobs:
       GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITEE_REPO: artexlai/Taicang-English-Player
+      TCM_MANUAL_SYNC_URL: ${{ secrets.TCM_MANUAL_SYNC_URL }}
+      TCM_MANUAL_SYNC_TOKEN: ${{ secrets.TCM_MANUAL_SYNC_TOKEN }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -143,3 +145,15 @@ jobs:
           req = urllib.request.Request(api, data=json.dumps(payload).encode(), headers=headers, method="PUT")
           print("sync report uploaded:", urllib.request.urlopen(req, timeout=15).status)
           PY
+
+      - name: Sync software manual to blog.artex.work
+        if: env.TCM_MANUAL_SYNC_URL != '' && env.TCM_MANUAL_SYNC_TOKEN != ''
+        run: |
+          echo "同步说明书版本号与静态站到 blog.artex.work ..."
+          curl -fsS --max-time 600 -X POST "$TCM_MANUAL_SYNC_URL" \
+            -H "X-Manual-Sync-Token: $TCM_MANUAL_SYNC_TOKEN" \
+            -H "Content-Type: application/json" -d '{}'
+
+      - name: Manual sync not configured
+        if: env.TCM_MANUAL_SYNC_URL == '' || env.TCM_MANUAL_SYNC_TOKEN == ''
+        run: echo "::notice::未配置 TCM_MANUAL_SYNC_URL/TCM_MANUAL_SYNC_TOKEN；说明书版本号会在中医系统下次同步时自动从 Gitee/GitHub Release 读取并更新"
