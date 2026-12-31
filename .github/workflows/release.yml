@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-      GITEE_REPO: ${{ vars.GITEE_REPO || 'Artexlai/Taicang-English-Player' }}
+      GITEE_REPO: ${{ vars.GITEE_REPO || 'artexlai/Taicang-English-Player' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -81,8 +81,8 @@ jobs:
           API="https://gitee.com/api/v5/repos/${GITEE_REPO}"
 
           git remote add gitee "https://oauth2:${GITEE_TOKEN}@gitee.com/${GITEE_REPO}.git" || true
-          git push --force gitee "HEAD:refs/heads/main" "HEAD:refs/heads/master" || true
-          git push --force gitee "refs/tags/${TAG}:refs/tags/${TAG}" || true
+          git push --force gitee "HEAD:refs/heads/main" "HEAD:refs/heads/master"
+          git push --force gitee "refs/tags/${TAG}:refs/tags/${TAG}"
 
           REL_JSON=$(curl -fsSL "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" || echo '{}')
           REL_ID=$(echo "$REL_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id") or "")')
