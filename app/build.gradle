@@ -17,12 +17,13 @@ android {
         applicationId "com.example.timedmusicplayer"
         minSdk 26
         targetSdk 34
-        versionCode 16
-        versionName "1.6"
+        versionCode 17
+        versionName "1.7"
 
         buildConfigField "String", "GITEE_REPO", "\"${project.findProperty('giteeRepo') ?: ''}\""
         buildConfigField "String", "GITHUB_REPO", "\"${project.findProperty('githubRepo') ?: ''}\""
         buildConfigField "boolean", "ENABLE_SELF_UPDATE", "${project.findProperty('enableSelfUpdate') ?: false}"
+        buildConfigField "String", "APP_STATS_URL", "\"${project.findProperty('statsUrl') ?: ''}\""
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
