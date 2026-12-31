@@ -108,12 +108,45 @@ object ScheduleAlarmManager {
     }
 
     /**
+     * Latest end time (epoch millis) among enabled windows active at [atMillis],
+     * or null when no enabled window is active at that moment.
+     */
+    fun activeWindowEndAt(context: Context, atMillis: Long = System.currentTimeMillis()): Long? {
+        val store = PrefsStore(context)
+        if (!store.scheduleEnabled) return null
+        val c = Calendar.getInstance().apply { timeInMillis = atMillis }
+        val minuteOfDay = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+        val weekday = c.get(Calendar.DAY_OF_WEEK)
+        var latest: Long? = null
+        store.readSlots().forEach { slot ->
+            if (slot.enabled && slot.isValid() && slot.days.contains(weekday) &&
+                slot.startMinutes <= minuteOfDay && minuteOfDay < slot.endMinutes
+            ) {
+                val end = Calendar.getInstance().apply {
+                    timeInMillis = atMillis
+                    set(Calendar.HOUR_OF_DAY, slot.endMinutes / 60)
+                    set(Calendar.MINUTE, slot.endMinutes % 60)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                if (latest == null || end > latest!!) latest = end
+            }
+        }
+        return latest
+    }
+
+    /**
      * Compensates for missed alarms: if we are inside an enabled window and the
      * player is not active, start it; otherwise pause only if the service is alive.
+     * A window in which the user manually paused or stopped is left untouched.
      */
     fun syncPlayback(context: Context, allowPause: Boolean = true) {
         val shouldPlay = inActiveWindow(context)
         if (!shouldPlay && (!allowPause || !MusicService.isRunning)) return
+        if (shouldPlay && PrefsStore(context).manualPauseUntilMs > System.currentTimeMillis()) {
+            Log.d(TAG, "Skip auto-start: user paused playback in this window")
+            return
+        }
         val action = if (shouldPlay) MusicService.ACTION_WINDOW_START else MusicService.ACTION_WINDOW_PAUSE
         val intent = Intent(context, MusicService::class.java).apply { this.action = action }
         try {

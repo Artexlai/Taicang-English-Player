@@ -254,6 +254,14 @@ class PrefsStore(context: Context) {
         get() = sp.getString(KEY_LANGUAGE, LocaleHelper.SYSTEM) ?: LocaleHelper.SYSTEM
         set(value) { sp.edit().putString(KEY_LANGUAGE, value).apply() }
 
+    /**
+     * Epoch millis until which schedule auto-start stays suppressed after the user
+     * manually paused or stopped playback inside an active window.
+     */
+    var manualPauseUntilMs: Long
+        get() = sp.getLong(KEY_MANUAL_PAUSE_UNTIL, 0L)
+        set(value) { sp.edit().putLong(KEY_MANUAL_PAUSE_UNTIL, value).apply() }
+
     companion object {
         const val PREFS_NAME = "music_service_prefs"
         private const val KEY_FOLDERS = "folders_json"
@@ -273,5 +281,6 @@ class PrefsStore(context: Context) {
         private const val KEY_CACHE_TRACKS = "track_cache_json"
         private const val KEY_BROKEN = "broken_tracks"
         private const val KEY_LANGUAGE = "language_mode"
+        private const val KEY_MANUAL_PAUSE_UNTIL = "manual_pause_until_ms"
     }
 }

@@ -105,30 +105,53 @@ class MusicService : Service() {
         setupNotificationChannel()
         loadLibrary()
         ScheduleAlarmManager.rescheduleAll(this)
-        if (ScheduleAlarmManager.inActiveWindow(this) && !playbackWanted) {
-            startPlayback(resetPosition = false)
-        }
         Log.d(TAG, "Service started with ${trackList.size} tracks")
     }
 
     override fun onBind(intent: Intent): IBinder = localBinder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        if (action == ACTION_WINDOW_PAUSE) {
+            // Scheduled end of a window. Call startForeground once so a service started
+            // with startForegroundService() always honours the FGS contract, then close
+            // it immediately when nothing is playing (e.g. the user already stopped it).
+            promoteToForeground()
+            if (isPlaying || playbackWanted) {
+                pause(userInitiated = false)
+            } else {
+                dismissIdleService()
+            }
+            return START_NOT_STICKY
+        }
         promoteToForeground()
-        when (intent?.action) {
-            ACTION_PLAY -> startPlayback(intent.getBooleanExtra(EXTRA_RESET, false))
+        when (action) {
+            ACTION_PLAY -> startPlayback(intent?.getBooleanExtra(EXTRA_RESET, false) == true)
             ACTION_PLAY_FROM_START -> startPlayback(true)
-            ACTION_WINDOW_START -> if (!isPlaying) startPlayback(false) else broadcastStatus()
-            ACTION_WINDOW_PAUSE -> pause()
+            ACTION_WINDOW_START -> when {
+                isPlaying -> broadcastStatus()
+                isManuallyPaused() -> dismissIdleService()
+                else -> startPlayback(resetPosition = false, fromSchedule = true)
+            }
             ACTION_TOGGLE -> if (isPlaying) pause() else resume()
             ACTION_PAUSE -> pause()
             ACTION_RESUME -> resume()
             ACTION_NEXT -> skipToNext()
             ACTION_PREV -> skipToPrevious()
-            ACTION_SELECT -> jumpTo(intent.getIntExtra(EXTRA_INDEX, -1))
-            ACTION_SEEK -> seekTo(intent.getLongExtra(EXTRA_POSITION, 0L))
-            ACTION_STOP -> stopPlayback(stopService = true)
-            else -> ScheduleAlarmManager.rescheduleAll(this)
+            ACTION_SELECT -> jumpTo(intent?.getIntExtra(EXTRA_INDEX, -1) ?: -1)
+            ACTION_SEEK -> seekTo(intent?.getLongExtra(EXTRA_POSITION, 0L) ?: 0L)
+            ACTION_STOP -> stopPlayback(stopService = true, userInitiated = true)
+            else -> {
+                ScheduleAlarmManager.rescheduleAll(this)
+                // START_STICKY restart after a process kill: resume only when a window is
+                // active and the user has not manually paused inside this window.
+                when {
+                    isPlaying -> Unit
+                    !isManuallyPaused() && ScheduleAlarmManager.inActiveWindow(this) ->
+                        startPlayback(resetPosition = false, fromSchedule = true)
+                    else -> dismissIdleService()
+                }
+            }
         }
         return START_STICKY
     }
@@ -482,7 +505,7 @@ class MusicService : Service() {
         if (consecutiveErrors >= MAX_ERRORS) {
             uiHandler.post {
                 Toast.makeText(this, R.string.too_many_failures, Toast.LENGTH_LONG).show()
-                pause()
+                pause(userInitiated = false)
             }
             return
         }
@@ -498,7 +521,8 @@ class MusicService : Service() {
         }, 400L)
     }
 
-    fun startPlayback(resetPosition: Boolean = false) {
+    fun startPlayback(resetPosition: Boolean = false, fromSchedule: Boolean = false) {
+        if (!fromSchedule) store.manualPauseUntilMs = 0L
         if (trackList.isEmpty()) {
             loadLibrary()
             if (trackList.isEmpty()) {
@@ -523,6 +547,7 @@ class MusicService : Service() {
     fun jumpTo(index: Int) {
         if (index < 0 || index >= trackList.size) return
         promoteToForeground()
+        store.manualPauseUntilMs = 0L
         playbackWanted = true
         isPlaying = true
         consecutiveErrors = 0
@@ -548,6 +573,7 @@ class MusicService : Service() {
     private fun moveTrack(delta: Int) {
         if (trackList.isEmpty()) return
         promoteToForeground()
+        store.manualPauseUntilMs = 0L
         playbackWanted = true
         isPlaying = true
         consecutiveErrors = 0
@@ -585,8 +611,9 @@ class MusicService : Service() {
         broadcastStatus()
     }
 
-    fun pause() {
+    fun pause(userInitiated: Boolean = true) {
         flushStats(false)
+        if (userInitiated) markManualPause()
         playbackWanted = false
         exo?.playWhenReady = false
         isPlaying = false
@@ -605,6 +632,7 @@ class MusicService : Service() {
             return
         }
         promoteToForeground()
+        store.manualPauseUntilMs = 0L
         playbackWanted = true
         isPlaying = true
         consecutiveErrors = 0
@@ -616,9 +644,10 @@ class MusicService : Service() {
         broadcastStatus()
     }
 
-    fun stopPlayback(stopService: Boolean = false) {
+    fun stopPlayback(stopService: Boolean = false, userInitiated: Boolean = false) {
         flushStats(false)
         persistPosition()
+        if (userInitiated) markManualPause()
         stopTimers()
         exo?.let { p ->
             p.playWhenReady = false
@@ -639,6 +668,25 @@ class MusicService : Service() {
         }
         if (stopService) stopSelf()
         broadcastStatus()
+    }
+
+    private fun isManuallyPaused(): Boolean =
+        store.manualPauseUntilMs > System.currentTimeMillis()
+
+    /** Remembers a deliberate user pause/stop until the current window ends. */
+    private fun markManualPause() {
+        store.manualPauseUntilMs = ScheduleAlarmManager.activeWindowEndAt(this) ?: 0L
+    }
+
+    /** Drops the foreground notification and stops the service when nothing is playing. */
+    private fun dismissIdleService() {
+        playbackWanted = false
+        isPlaying = false
+        if (foregroundActive) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            foregroundActive = false
+        }
+        stopSelf()
     }
 
     private fun persistPosition(explicit: Long? = null) {
