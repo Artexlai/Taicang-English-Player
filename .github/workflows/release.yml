@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -92,7 +94,7 @@ jobs:
             REL_JSON=$(curl -fsSL "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" || echo '{}')
             REL_ID=$(echo "$REL_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("id") or "")')
             if [ -z "$REL_ID" ]; then
-              REL_JSON=$(curl -fsSL -X POST "${API}/releases" \
+              REL_JSON=$(curl -sS -X POST "${API}/releases" \
                 --data-urlencode "access_token=${GITEE_TOKEN}" \
                 --data-urlencode "tag_name=${TAG}" \
                 --data-urlencode "name=${TAG}" \
