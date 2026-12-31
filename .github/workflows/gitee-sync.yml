@@ -61,7 +61,7 @@ jobs:
           for i in 1 2 3 4 5; do
             CODE=$(curl -sS --connect-timeout 10 --max-time 150 -o /tmp/upload.out -w "%{http_code}" -X POST \
               "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}" \
-              -F "file=@/tmp/${ASSET}" || echo "000")
+              -H "Expect:" -F "file=@/tmp/${ASSET}" || echo "000")
             echo "attach attempt ${i} -> HTTP ${CODE} $(head -c 160 /tmp/upload.out 2>/dev/null | tr '\n' ' ')"
             if [ "$CODE" = "201" ] || [ "$CODE" = "200" ]; then
               sleep 2
