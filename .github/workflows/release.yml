@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITEE_REPO: artexlai/Taicang-English-Player
     steps:
       - name: Checkout
@@ -113,4 +114,30 @@ jobs:
             curl -fsSL -X POST "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}" \
               -F "file=@${APK}" >/dev/null
             echo "Gitee mirror synced: ${GITEE_REPO} ${TAG} ${ASSET_NAME}"
-          ) || echo "::warning::Gitee 镜像同步失败（不影响 GitHub Release），请查看上方日志定位原因"
+          ) > sync_report.txt 2>&1 || echo "::warning::Gitee 镜像同步失败（不影响 GitHub Release），请查看上方日志定位原因"
+          cat sync_report.txt
+          python3 - <<'PY'
+          import base64, json, os, re, urllib.request
+          token = os.environ.get("GITEE_TOKEN", "")
+          text = open("sync_report.txt", encoding="utf-8", errors="replace").read()
+          if token:
+              text = text.replace(token, "***")
+          text = re.sub(r"https://[^/@\s]+:[^/@\s]+@", "https://***:***@", text)
+          api = "https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"] + "/contents/gitee-sync-status.txt"
+          headers = {
+              "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "taicang-ci",
+          }
+          sha = None
+          try:
+              cur = json.load(urllib.request.urlopen(urllib.request.Request(api, headers=headers), timeout=15))
+              sha = cur.get("sha")
+          except Exception:
+              pass
+          payload = {"message": "ci: gitee sync report", "content": base64.b64encode(text.encode()).decode()}
+          if sha:
+              payload["sha"] = sha
+          req = urllib.request.Request(api, data=json.dumps(payload).encode(), headers=headers, method="PUT")
+          print("sync report uploaded:", urllib.request.urlopen(req, timeout=15).status)
+          PY
