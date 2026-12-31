@@ -84,49 +84,44 @@ jobs:
             ASSET_NAME=$(basename "$APK")
             TAG="${GITHUB_REF_NAME}"
             API="https://gitee.com/api/v5/repos/${GITEE_REPO}"
-            USER_JSON=$(curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 --max-time 90 "https://gitee.com/api/v5/user?access_token=${GITEE_TOKEN}")
-            GITEE_USER=$(echo "$USER_JSON" | python3 -c 'import sys,json; print((json.load(sys.stdin) or {}).get("login",""))')
+            GITEE_USER=$(curl -sS --connect-timeout 10 --max-time 40 "https://gitee.com/api/v5/user?access_token=${GITEE_TOKEN}" | python3 -c 'import sys,json; print((json.load(sys.stdin) or {}).get("login",""))' 2>/dev/null || true)
             echo "Gitee token owner: ${GITEE_USER}, target repo: ${GITEE_REPO}, tag: ${TAG}"
-            if [ -z "$GITEE_USER" ]; then echo "Invalid GITEE_TOKEN" >&2; exit 1; fi
+            if [ -z "$GITEE_USER" ]; then echo "Invalid GITEE_TOKEN or Gitee API unreachable" >&2; exit 1; fi
 
             git remote add gitee "https://${GITEE_USER}:${GITEE_TOKEN}@gitee.com/${GITEE_REPO}.git" || git remote set-url gitee "https://${GITEE_USER}:${GITEE_TOKEN}@gitee.com/${GITEE_REPO}.git"
-            git push --force gitee "HEAD:refs/heads/main" "HEAD:refs/heads/master"
-            git push --force gitee "refs/tags/${TAG}:refs/tags/${TAG}"
+            timeout 90 git push --force gitee "HEAD:refs/heads/main" "HEAD:refs/heads/master" || echo "WARN: gitee branch push failed"
+            timeout 90 git push --force gitee "refs/tags/${TAG}:refs/tags/${TAG}" || echo "WARN: gitee tag push failed"
 
             REL_ID=""
-            for i in 1 2 3 4 5; do
-              REL_JSON=$(curl -sSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 60 "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" 2>/dev/null || echo '{}')
+            for i in 1 2 3 4; do
+              REL_JSON=$(curl -sS --connect-timeout 10 --max-time 40 "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" 2>/dev/null || echo '{}')
               REL_ID=$(echo "$REL_JSON" | python3 -c 'import sys,json; d=json.load(sys.stdin) or {}; print(d.get("id") or "")' 2>/dev/null || true)
-              if [ -n "$REL_ID" ]; then break; fi
-              echo "release ${TAG} not found yet (try ${i}), creating..."
-              curl -sSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 60 -X POST "${API}/releases" \
-                --data-urlencode "access_token=${GITEE_TOKEN}" \
-                --data-urlencode "tag_name=${TAG}" \
-                --data-urlencode "name=${TAG}" \
-                --data-urlencode "body=自动同步自 GitHub Release" \
-                --data-urlencode "target_commitish=main" >/dev/null || true
-              sleep 5
+              if [ -n "$REL_ID" ]; then echo "release id: ${REL_ID}"; break; fi
+              echo "release ${TAG} not found (try ${i}), creating..."
+              curl -sS --connect-timeout 10 --max-time 40 -o create_rel.out -w "create release -> HTTP %{http_code}\n" -X POST "${API}/releases" --data-urlencode "access_token=${GITEE_TOKEN}" --data-urlencode "tag_name=${TAG}" --data-urlencode "name=${TAG}" --data-urlencode "body=自动同步自 GitHub Release" --data-urlencode "target_commitish=main" || true
+              sleep 4
             done
             if [ -z "$REL_ID" ]; then
               echo "Failed to create/find Gitee release for ${TAG}" >&2
+              head -c 300 create_rel.out 2>/dev/null || true
               exit 1
             fi
 
             OK=0
-            for i in 1 2 3 4; do
-              ASSETS=$(curl -sSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 60 "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" 2>/dev/null || echo '[]')
+            for i in 1 2 3 4 5; do
+              ASSETS=$(curl -sS --connect-timeout 10 --max-time 40 "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" 2>/dev/null || echo '[]')
+              if echo "$ASSETS" | grep -q "${ASSET_NAME}"; then OK=1; echo "asset already present"; break; fi
               for AID in $(echo "$ASSETS" | python3 -c 'import sys,json; d=json.load(sys.stdin) or []; print(" ".join(str(x.get("id")) for x in d if x.get("name")==sys.argv[1]))' "$ASSET_NAME" 2>/dev/null || true); do
-                curl -sSL --retry 3 --max-time 60 -X DELETE "${API}/releases/${REL_ID}/attach_files/${AID}?access_token=${GITEE_TOKEN}" >/dev/null || true
+                curl -sS --connect-timeout 10 --max-time 40 -X DELETE "${API}/releases/${REL_ID}/attach_files/${AID}?access_token=${GITEE_TOKEN}" >/dev/null || true
               done
-              if curl -sSL --retry 5 --retry-all-errors --retry-delay 4 --max-time 180 -X POST \
-                  "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}" \
-                  -F "file=@${APK}" >/dev/null; then
+              CODE=$(curl -sS --connect-timeout 10 --max-time 150 -o upload.out -w "%{http_code}" -X POST "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}" -F "file=@${APK}" || echo "000")
+              echo "attach attempt ${i} -> HTTP ${CODE} $(head -c 160 upload.out 2>/dev/null | tr '\n' ' ')"
+              if [ "$CODE" = "201" ] || [ "$CODE" = "200" ]; then
                 sleep 2
-                ASSETS2=$(curl -sSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 60 "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" 2>/dev/null || echo '[]')
+                ASSETS2=$(curl -sS --connect-timeout 10 --max-time 40 "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" 2>/dev/null || echo '[]')
                 if echo "$ASSETS2" | grep -q "${ASSET_NAME}"; then OK=1; break; fi
               fi
-              echo "Gitee APK upload attempt ${i} failed, retrying..."
-              sleep 6
+              sleep 5
             done
             if [ "$OK" != "1" ]; then echo "Gitee attachment upload failed: ${ASSET_NAME}" >&2; exit 1; fi
             echo "Gitee mirror synced: ${GITEE_REPO} ${TAG} ${ASSET_NAME}"
