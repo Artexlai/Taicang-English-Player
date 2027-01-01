@@ -1,20 +1,16 @@
-[gitee] start tag=v2.1 asset=taicang-english-player-2.1.apk size=7258154
+[gitee] start tag=v2.2 asset=taicang-english-player-2.2.apk size=7258966
 [gitee] token owner: artexlai
 [gitee] pushing branches...
 remote: Powered by [01;33mGITEE.COM [0m[1.1.27]        
-remote: Set trace flag 3846e69e        
+remote: Set trace flag f94686b6        
 To https://gitee.com/artexlai/Taicang-English-Player.git
-   f825c39..f8ac185  HEAD -> main
-   f825c39..f8ac185  HEAD -> master
+   f8ac185..dbcc9a7  HEAD -> main
+   f8ac185..dbcc9a7  HEAD -> master
 [gitee] pushing tag...
 remote: Powered by [01;33mGITEE.COM [0m[1.1.27]        
-remote: Set trace flag 294f6493        
+remote: Set trace flag 034976ac        
 To https://gitee.com/artexlai/Taicang-English-Player.git
- * [new tag]         v2.1 -> v2.1
-[gitee] release v2.1 not found (try 1), creating...
-create release -> HTTP 201
-[gitee] release v2.1 not found (try 2), creating...
-create release -> HTTP 400
-[gitee] release id: 1556058
+ + 6fc077e...dbcc9a7 v2.2 -> v2.2 (forced update)
+[gitee] release id: 1556129
 [gitee] asset already present
-Gitee mirror synced: artexlai/Taicang-English-Player v2.1 taicang-english-player-2.1.apk
+Gitee mirror synced: artexlai/Taicang-English-Player v2.2 taicang-english-player-2.2.apk
