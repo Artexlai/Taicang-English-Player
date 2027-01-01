@@ -9,6 +9,7 @@ import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.widget.FrameLayout
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,6 +58,7 @@ class MainActivity : AppCompatActivity() {
         ui = ActivityMainBinding.inflate(layoutInflater)
         store = PrefsStore(this)
         setContentView(ui.root)
+        ui.tvVersionBadge.text = "v" + BuildConfig.VERSION_NAME
 
         wireControls()
         UpdateChecker.checkIfEnabled(this)
@@ -64,6 +66,7 @@ class MainActivity : AppCompatActivity() {
         // Repair alarms dropped by the system and resume playback if a window is active.
         ScheduleAlarmManager.rescheduleAll(this)
         ScheduleAlarmManager.syncPlayback(this, allowPause = false)
+        ScheduleAlarmManager.syncGuard(this)
         bindService(Intent(this, MusicService::class.java), connection, BIND_AUTO_CREATE)
     }
 
@@ -90,6 +93,13 @@ class MainActivity : AppCompatActivity() {
                 ui.coverCard.radius = side * 0.11f
                 val pad = (side * 0.04f).toInt()
                 ui.ivCover.setPadding(pad, pad, pad, pad)
+                val badgeMargin = (side * 0.065f).toInt()
+                val blp = ui.tvVersionBadge.layoutParams as FrameLayout.LayoutParams
+                blp.marginEnd = badgeMargin
+                blp.rightMargin = badgeMargin
+                blp.bottomMargin = badgeMargin
+                ui.tvVersionBadge.layoutParams = blp
+                ui.tvVersionBadge.textSize = (side / density * 0.068f).coerceIn(9f, 12f)
             }
         }
     }

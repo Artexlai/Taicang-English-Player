@@ -262,6 +262,15 @@ class PrefsStore(context: Context) {
         get() = sp.getLong(KEY_MANUAL_PAUSE_UNTIL, 0L)
         set(value) { sp.edit().putLong(KEY_MANUAL_PAUSE_UNTIL, value).apply() }
 
+    /**
+     * Keeps a low-priority foreground notification alive between windows so the
+     * process keeps its foreground status and is far less likely to be frozen.
+     * Defaults to on: reliability matters more than one quiet notification line.
+     */
+    var guardEnabled: Boolean
+        get() = sp.getBoolean(KEY_GUARD_ENABLED, true)
+        set(value) { sp.edit().putBoolean(KEY_GUARD_ENABLED, value).apply() }
+
     companion object {
         const val PREFS_NAME = "music_service_prefs"
         private const val KEY_FOLDERS = "folders_json"
@@ -282,5 +291,6 @@ class PrefsStore(context: Context) {
         private const val KEY_BROKEN = "broken_tracks"
         private const val KEY_LANGUAGE = "language_mode"
         private const val KEY_MANUAL_PAUSE_UNTIL = "manual_pause_until_ms"
+        private const val KEY_GUARD_ENABLED = "guard_service_enabled"
     }
 }

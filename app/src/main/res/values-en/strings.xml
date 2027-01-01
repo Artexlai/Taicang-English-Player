@@ -100,9 +100,21 @@
     <string name="battery_button">去设置</string>
     <string name="battery_ok">已忽略</string>
     <string name="autostart_title">4. 自启动与后台活动</string>
-    <string name="autostart_desc">在系统设置中允许本应用自启动、关联启动和后台活动（荣耀手机可在「应用 → 应用管理 → 本应用 → 启动管理」中关闭自动管理并手动允许）</string>
-    <string name="autostart_button">打开展启管理</string>
-    <string name="permission_guide_note">重要：请勿在任务卡片中「一键清理/清除全部」，并关闭省电模式；否则系统会终止前台服务并清除定时闹钟。手机重启后需允许自启动，闹钟才会自动恢复。</string>
+    <string name="autostart_desc">华为 / 鸿蒙 / 荣耀手机：点下方按钮进入「应用启动管理」，找到本应用，关闭「自动管理」，并打开 允许自启动、允许关联启动、允许后台活动 三个开关。</string>
+    <string name="autostart_button">打开启动管理</string>
+    <string name="permission_guide_note">华为 / 荣耀手机还建议：① 多任务界面下拉本应用卡片加锁（右上角出现小锁）；② 应用管理 → 本应用 → 权限 → 查看所有权限 → 打开「开机启动」；③ 关闭省电模式，打开「休眠时始终保持网络连接」；④ 不要用手机管家「一键清理」，也不要长按图标「强行停止」（会清掉全部定时闹钟）；⑤ 若「应用管控中心」管控了本应用，请解除管控。</string>
+    <string name="guard_switch_label">定时守护（通知栏常驻，建议开启）</string>
+    <string name="guard_switch_desc">开启后通知栏会常驻一条「定时守护中」通知，让软件始终保持后台运行状态，锁屏或清理后台后也不容易被系统冻结，到点播放更有保障。仅在有启用的定时时段时显示。</string>
+    <string name="guard_notification_title">定时守护中</string>
+    <string name="guard_notification_text">下次播放：%1$s · 到点自动开始</string>
+    <string name="guard_notification_idle">到点自动开始播放</string>
+    <string name="diag_log_title">定时诊断日志</string>
+    <string name="diag_log_hint">最近一次定时是怎么被触发（或为什么没触发）的记录，只保存在这台手机上。</string>
+    <string name="diag_log_empty">暂无记录</string>
+    <string name="diag_log_copy">复制全部</string>
+    <string name="diag_log_copied">已复制到剪贴板</string>
+    <string name="diag_log_clear">清空</string>
+    <string name="diag_log_cleared">已清空</string>
 
     <!-- Folder picker -->
     <string name="folder_picker_title">选择英语音频目录</string>

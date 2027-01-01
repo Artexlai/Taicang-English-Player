@@ -1,17 +1,21 @@
 package com.example.timedmusicplayer.util
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.graphics.Typeface
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.GridLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -322,6 +326,46 @@ object UiHelpers {
             .setTitle(R.string.permission_guide_title)
             .setView(container)
             .setPositiveButton(android.R.string.ok, null)
+            .setNeutralButton(R.string.diag_log_title) { _, _ -> showDiagLog(activity) }
+            .show()
+    }
+
+    /** Shows the local scheduling diagnostics ring buffer with copy / clear actions. */
+    fun showDiagLog(activity: AppCompatActivity) {
+        val lines = DiagLog.read(activity)
+        val ordered = lines.asReversed()
+        val tv = TextView(activity).apply {
+            text = if (ordered.isEmpty()) activity.getString(R.string.diag_log_empty)
+            else ordered.joinToString("\n")
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setLineSpacing(0f, 1.12f)
+            setPadding(44, 28, 44, 12)
+        }
+        val scroll = ScrollView(activity).apply { addView(tv) }
+        AlertDialog.Builder(activity)
+            .setTitle(R.string.diag_log_title)
+            .setMessage(R.string.diag_log_hint)
+            .setView(scroll)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNeutralButton(R.string.diag_log_copy) { _, _ ->
+                try {
+                    val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(
+                        ClipData.newPlainText(
+                            "diag",
+                            "太仓英语自动播放 诊断日志\n" + ordered.joinToString("\n")
+                        )
+                    )
+                    Toast.makeText(activity, R.string.diag_log_copied, Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {
+                }
+            }
+            .setNegativeButton(R.string.diag_log_clear) { _, _ ->
+                DiagLog.clear(activity)
+                Toast.makeText(activity, R.string.diag_log_cleared, Toast.LENGTH_SHORT).show()
+            }
             .show()
     }
 

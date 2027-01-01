@@ -131,18 +131,24 @@ class SettingsActivity : AppCompatActivity() {
                 prefs.scheduleEnabled = isChecked
                 ScheduleAlarmManager.rescheduleAll(this@SettingsActivity)
                 if (isChecked) ScheduleAlarmManager.syncPlayback(this@SettingsActivity, allowPause = false)
+                ScheduleAlarmManager.syncGuard(this@SettingsActivity)
                 refreshScheduleSummary()
             }
             btnAddSlot.setOnClickListener {
                 UiHelpers.showSlotDialog(this@SettingsActivity, prefs, null) { refreshScheduleSummary() }
             }
             btnPermissionGuide.setOnClickListener { UiHelpers.showPermissionGuide(this@SettingsActivity) }
+            switchGuard.setOnCheckedChangeListener { _, isChecked ->
+                prefs.guardEnabled = isChecked
+                ScheduleAlarmManager.syncGuard(this@SettingsActivity)
+            }
             btnVisitBlog.setOnClickListener { UiHelpers.openBlog(this@SettingsActivity) }
         }
     }
 
     private fun restoreState() {
         binding.switchScheduleEnabled.isChecked = prefs.scheduleEnabled
+        binding.switchGuard.isChecked = prefs.guardEnabled
         folderAdapter.replaceAll(prefs.readFolders())
         slotAdapter.submitList(prefs.readSlots())
         refreshSummaries()

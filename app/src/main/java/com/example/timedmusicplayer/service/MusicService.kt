@@ -34,6 +34,7 @@ import com.example.timedmusicplayer.R
 import com.example.timedmusicplayer.model.MusicFolder
 import com.example.timedmusicplayer.model.TrackItem
 import com.example.timedmusicplayer.util.AudioFormats
+import com.example.timedmusicplayer.util.DiagLog
 import com.example.timedmusicplayer.util.NaturalOrderComparator
 import com.example.timedmusicplayer.util.PrefsStore
 import com.example.timedmusicplayer.util.ScheduleAlarmManager
@@ -78,6 +79,9 @@ class MusicService : Service() {
     /** True while the user or a schedule intends audio to be playing. */
     private var playbackWanted = false
 
+    /** Set right before onDestroy so stopPlayback() does not re-promote the dying service. */
+    private var destroying = false
+
     var isPlaying: Boolean = false
         private set
 
@@ -105,6 +109,7 @@ class MusicService : Service() {
         setupNotificationChannel()
         loadLibrary()
         ScheduleAlarmManager.rescheduleAll(this)
+        ScheduleAlarmManager.ensurePeriodicJob(this)
         Log.d(TAG, "Service started with ${trackList.size} tracks")
     }
 
@@ -112,17 +117,18 @@ class MusicService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        DiagLog.add(this, "服务", "收到指令：${actionName(action)}")
         if (action == ACTION_WINDOW_PAUSE) {
             // Scheduled end of a window. Call startForeground once so a service started
             // with startForegroundService() always honours the FGS contract, then close
-            // it immediately when nothing is playing (e.g. the user already stopped it).
+            // it (or fall back to the guard notification) when nothing is playing.
             promoteToForeground()
             if (isPlaying || playbackWanted) {
                 pause(userInitiated = false)
             } else {
-                dismissIdleService()
+                settleIdle()
             }
-            return START_NOT_STICKY
+            return if (shouldGuard()) START_STICKY else START_NOT_STICKY
         }
         promoteToForeground()
         when (action) {
@@ -130,7 +136,10 @@ class MusicService : Service() {
             ACTION_PLAY_FROM_START -> startPlayback(true)
             ACTION_WINDOW_START -> when {
                 isPlaying -> broadcastStatus()
-                isManuallyPaused() -> dismissIdleService()
+                isManuallyPaused() -> {
+                    DiagLog.add(this, "定时", "当前时段此前已手动暂停，跳过本次自动开始")
+                    settleIdle()
+                }
                 else -> startPlayback(resetPosition = false, fromSchedule = true)
             }
             ACTION_TOGGLE -> if (isPlaying) pause() else resume()
@@ -141,6 +150,13 @@ class MusicService : Service() {
             ACTION_SELECT -> jumpTo(intent?.getIntExtra(EXTRA_INDEX, -1) ?: -1)
             ACTION_SEEK -> seekTo(intent?.getLongExtra(EXTRA_POSITION, 0L) ?: 0L)
             ACTION_STOP -> stopPlayback(stopService = true, userInitiated = true)
+            ACTION_GUARD_SYNC -> {
+                if (shouldGuard()) {
+                    refreshNotification()
+                } else if (!isPlaying) {
+                    settleIdle()
+                }
+            }
             else -> {
                 ScheduleAlarmManager.rescheduleAll(this)
                 // START_STICKY restart after a process kill: resume only when a window is
@@ -149,7 +165,7 @@ class MusicService : Service() {
                     isPlaying -> Unit
                     !isManuallyPaused() && ScheduleAlarmManager.inActiveWindow(this) ->
                         startPlayback(resetPosition = false, fromSchedule = true)
-                    else -> dismissIdleService()
+                    else -> settleIdle()
                 }
             }
         }
@@ -526,11 +542,13 @@ class MusicService : Service() {
         if (trackList.isEmpty()) {
             loadLibrary()
             if (trackList.isEmpty()) {
+                DiagLog.add(this, "播放", "音频目录为空，无法开始播放")
                 broadcastStatus()
                 return
             }
         }
         promoteToForeground()
+        DiagLog.add(this, "播放", if (fromSchedule) "定时开始播放" else "手动开始播放")
         val startAt = if (resetPosition) 0 else store.lastTrackIndex.coerceIn(0, trackList.lastIndex)
         val offset = if (resetPosition) 0L else resumePosition()
         playbackWanted = true
@@ -662,11 +680,17 @@ class MusicService : Service() {
         consecutiveErrors = 0
         errorIndex = -1
         errorAttempts = 0
-        if (foregroundActive) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            foregroundActive = false
+        if (shouldGuard()) {
+            // Keep the guard notification alive instead of dropping the service.
+            promoteToForeground()
+            refreshNotification()
+        } else {
+            if (foregroundActive) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                foregroundActive = false
+            }
+            if (stopService) stopSelf()
         }
-        if (stopService) stopSelf()
         broadcastStatus()
     }
 
@@ -687,6 +711,25 @@ class MusicService : Service() {
             foregroundActive = false
         }
         stopSelf()
+    }
+
+    /** Guard mode: keep a low-priority foreground notification between windows. */
+    private fun shouldGuard(): Boolean {
+        if (destroying || !::store.isInitialized) return false
+        if (!store.guardEnabled || !store.scheduleEnabled) return false
+        return store.readSlots().any { it.enabled && it.isValid() }
+    }
+
+    /** Keeps the guard notification when guard mode applies, otherwise closes idle. */
+    private fun settleIdle() {
+        if (shouldGuard()) {
+            playbackWanted = false
+            isPlaying = false
+            promoteToForeground()
+            refreshNotification()
+        } else {
+            dismissIdleService()
+        }
     }
 
     private fun persistPosition(explicit: Long? = null) {
@@ -791,6 +834,21 @@ class MusicService : Service() {
             Intent(this, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        if (!isPlaying && !playbackWanted && shouldGuard()) {
+            val next = ScheduleAlarmManager.nextStartAt(this)
+                ?.let { ScheduleAlarmManager.formatNextStart(this, it) }
+            val text = if (next != null) getString(R.string.guard_notification_text, next)
+            else getString(R.string.guard_notification_idle)
+            return NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle(getString(R.string.guard_notification_title))
+                .setContentText(text)
+                .setSmallIcon(R.mipmap.ic_launcher_foreground)
+                .setContentIntent(openApp)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .build()
+        }
         val progress = if (isPlaying) {
             getString(
                 R.string.now_playing_with_progress,
@@ -903,9 +961,26 @@ class MusicService : Service() {
         statusListener?.invoke(currentStatus())
     }
 
+    private fun actionName(action: String?): String = when (action) {
+        null -> "系统重启服务"
+        ACTION_WINDOW_START -> "定时开始"
+        ACTION_WINDOW_PAUSE -> "定时暂停"
+        ACTION_GUARD_SYNC -> "守护同步"
+        ACTION_PLAY -> "播放"
+        ACTION_PLAY_FROM_START -> "从头播放"
+        ACTION_STOP -> "停止"
+        ACTION_TOGGLE -> "切换播放"
+        ACTION_PAUSE -> "暂停"
+        ACTION_RESUME -> "继续"
+        ACTION_NEXT -> "下一首"
+        ACTION_PREV -> "上一首"
+        else -> action.substringAfterLast('.')
+    }
+
     private fun TrackItem.key(): String = filePath.ifEmpty { uri?.toString().orEmpty() }
 
     override fun onDestroy() {
+        destroying = true
         isRunning = false
         statusListener = null
         exoListener?.let { exo?.removeListener(it) }
@@ -942,6 +1017,7 @@ class MusicService : Service() {
         const val ACTION_SELECT = "com.example.timedmusicplayer.action.JUMP_TO"
         const val ACTION_SEEK = "com.example.timedmusicplayer.action.SEEK"
         const val ACTION_STOP = "com.example.timedmusicplayer.action.STOP"
+        const val ACTION_GUARD_SYNC = "com.example.timedmusicplayer.action.GUARD_SYNC"
         const val EXTRA_RESET = "extra_reset_position"
         const val EXTRA_INDEX = "extra_index"
         const val EXTRA_POSITION = "extra_position_ms"

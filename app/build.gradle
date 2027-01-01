@@ -17,8 +17,8 @@ android {
         applicationId "com.example.timedmusicplayer"
         minSdk 26
         targetSdk 34
-        versionCode 18
-        versionName "1.8"
+        versionCode 19
+        versionName "1.9"
 
         buildConfigField "String", "GITEE_REPO", "\"${project.findProperty('giteeRepo') ?: ''}\""
         buildConfigField "String", "GITHUB_REPO", "\"${project.findProperty('githubRepo') ?: ''}\""
