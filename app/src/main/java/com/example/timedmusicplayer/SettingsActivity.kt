@@ -211,6 +211,17 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        UpdateChecker.resumePending(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        UpdateChecker.resumePending(this)
+    }
+
     override fun onDestroy() {
         if (isServiceBound) {
             unbindService(serviceConnection)

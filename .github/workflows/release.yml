@@ -151,6 +151,75 @@ jobs:
           print("sync report uploaded:", urllib.request.urlopen(req, timeout=15).status)
           PY
 
+      - name: Publish update.json manifest to main and Gitee
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITEE_REPO: ${{ env.GITEE_REPO }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import base64, glob, hashlib, json, os, urllib.request
+          apk = glob.glob("dist/*.apk")[0]
+          asset = os.path.basename(apk)
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = tag.lstrip("vV")
+          h = hashlib.sha256()
+          with open(apk, "rb") as f:
+              for chunk in iter(lambda: f.read(1024 * 512), b""):
+                  h.update(chunk)
+          data = {
+              "tag": tag,
+              "version": version,
+              "apk": asset,
+              "size": os.path.getsize(apk),
+              "sha256": h.hexdigest(),
+              "sources": [
+                  "https://artex.work/download/" + asset,
+                  "https://blog.artex.work/download/" + asset,
+                  "https://gitee.com/%s/releases/download/%s/%s" % (os.environ["GITEE_REPO"], tag, asset),
+                  "https://github.com/%s/releases/download/%s/%s" % (os.environ["GITHUB_REPO"], tag, asset),
+              ],
+          }
+          text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+          open("update.json", "w", encoding="utf-8").write(text)
+          print("manifest:", text)
+
+          gh_api = "https://api.github.com/repos/" + os.environ["GITHUB_REPO"] + "/contents/update.json"
+          gh_headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                        "Accept": "application/vnd.github+json", "User-Agent": "taicang-ci"}
+          sha = None
+          try:
+              cur = json.load(urllib.request.urlopen(urllib.request.Request(gh_api, headers=gh_headers), timeout=15))
+              sha = cur.get("sha")
+          except Exception:
+              pass
+          payload = {"message": "chore: update update.json for " + tag,
+                     "content": base64.b64encode(text.encode()).decode()}
+          if sha:
+              payload["sha"] = sha
+          req = urllib.request.Request(gh_api, data=json.dumps(payload).encode(), headers=gh_headers, method="PUT")
+          print("GitHub main manifest:", urllib.request.urlopen(req, timeout=20).status)
+
+          gtoken = os.environ.get("GITEE_TOKEN", "")
+          if gtoken:
+              gapi = "https://gitee.com/api/v5/repos/" + os.environ["GITEE_REPO"] + "/contents/update.json"
+              gp = {"access_token": gtoken, "content": base64.b64encode(text.encode()).decode(),
+                    "message": "chore: update update.json for " + tag, "branch": "main"}
+              try:
+                  gcur = json.load(urllib.request.urlopen(
+                      gapi + "?access_token=" + gtoken + "&ref=main", timeout=15))
+                  if gcur.get("sha"):
+                      gp["sha"] = gcur["sha"]
+              except Exception:
+                  pass
+              try:
+                  greq = urllib.request.Request(gapi, data=json.dumps(gp).encode(), method="PUT",
+                                                headers={"Content-Type": "application/json"})
+                  print("Gitee main manifest:", urllib.request.urlopen(greq, timeout=25).status)
+              except Exception as e:
+                  print("Gitee manifest sync skipped:", type(e).__name__)
+          PY
+
       - name: Sync software manual to blog.artex.work
         if: env.TCM_MANUAL_SYNC_URL != '' && env.TCM_MANUAL_SYNC_TOKEN != ''
         run: |

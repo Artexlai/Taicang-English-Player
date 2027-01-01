@@ -1,0 +1,13 @@
+{
+  "tag": "v2.2",
+  "version": "2.2",
+  "apk": "taicang-english-player-2.2.apk",
+  "size": 7258966,
+  "sha256": "d8685abe9482bd0ba736ea73a78f0fd088c7be4e5042b787c83e3deb36f1ee29",
+  "sources": [
+    "https://artex.work/download/taicang-english-player-2.2.apk",
+    "https://blog.artex.work/download/taicang-english-player-2.2.apk",
+    "https://gitee.com/artexlai/Taicang-English-Player/releases/download/v2.2/taicang-english-player-2.2.apk",
+    "https://github.com/Artexlai/Taicang-English-Player/releases/download/v2.2/taicang-english-player-2.2.apk"
+  ]
+}

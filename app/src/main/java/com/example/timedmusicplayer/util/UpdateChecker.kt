@@ -65,10 +65,19 @@ object UpdateChecker {
     private const val READ_TIMEOUT_MS = 30_000
     private const val MIN_APK_BYTES = 1_000_000L
     private const val USER_AGENT = "TaicangEnglishPlayer"
-    private val MANIFEST_URLS = listOf(
-        "https://artex.work/download/update.json",
-        "https://blog.artex.work/download/update.json"
-    )
+    private fun manifestUrls(): List<String> {
+        val urls = mutableListOf(
+            "https://blog.artex.work/download/update.json",
+            "https://artex.work/download/update.json"
+        )
+        // Repo raw files do not consume the Gitee/GitHub releases API quota and are
+        // fast on mainland networks. They are the third/fourth discovery path.
+        val giteeRepo = BuildConfig.GITEE_REPO.trim()
+        if (giteeRepo.isNotEmpty()) urls.add("https://gitee.com/$giteeRepo/raw/main/update.json")
+        val githubRepo = BuildConfig.GITHUB_REPO.trim()
+        if (githubRepo.isNotEmpty()) urls.add("https://raw.githubusercontent.com/$githubRepo/main/update.json")
+        return urls
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lastAutoCheckMs = 0L
@@ -95,6 +104,7 @@ object UpdateChecker {
         val sha256: String = "",
         val size: Long = -1L
     )
+    private data class Discovery(val release: RemoteRelease?, val reachable: Boolean)
     private data class ProbeResult(val source: Source, val ms: Long, val total: Long, val ok: Boolean)
 
     // ------------------------------------------------------------------ public API
@@ -118,9 +128,9 @@ object UpdateChecker {
     }
 
     /**
-     * Called from MainActivity.onResume / onNewIntent. If a verified APK is waiting
-     * (downloaded while the app was in the background, or blocked on the unknown
-     * sources permission) and installation is now allowed, prompt immediately.
+     * Called from MainActivity / SettingsActivity onResume and onNewIntent. If a verified
+     * APK is waiting (downloaded while the app was in the background, or blocked on the
+     * unknown sources permission) and installation is now allowed, prompt immediately.
      */
     fun resumePending(activity: Activity) {
         if (!BuildConfig.ENABLE_SELF_UPDATE) return
@@ -146,11 +156,23 @@ object UpdateChecker {
         val appContext = activity.applicationContext
         scope.launch {
             try {
-                val release = withContext(Dispatchers.IO) { fetchLatestRelease(appContext) }
+                val discovery = withContext(Dispatchers.IO) { fetchLatestRelease(appContext) }
+                val release = discovery.release
                 if (release == null) {
-                    DiagLog.add(appContext, TAG, "检查更新：未发现新版本或无法连接发布源")
                     working = false
-                    if (manual) toast(activity, R.string.update_check_failed)
+                    if (discovery.reachable) {
+                        DiagLog.add(appContext, TAG, "检查更新：已是最新版本 v${BuildConfig.VERSION_NAME}")
+                        if (manual) {
+                            Toast.makeText(
+                                activity,
+                                activity.getString(R.string.update_latest_toast, "v" + BuildConfig.VERSION_NAME),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    } else {
+                        DiagLog.add(appContext, TAG, "检查更新：所有发布源均无法连接")
+                        if (manual) toast(activity, R.string.update_check_failed)
+                    }
                     return@launch
                 }
                 DiagLog.add(appContext, TAG, "发现新版本 v${release.version}（${release.sources.joinToString("/") { it.name }}）")
@@ -167,24 +189,30 @@ object UpdateChecker {
         }
     }
 
-    private fun fetchLatestRelease(context: Context): RemoteRelease? {
+    private fun fetchLatestRelease(context: Context): Discovery {
         val giteeRepo = BuildConfig.GITEE_REPO.trim()
         val githubRepo = BuildConfig.GITHUB_REPO.trim()
 
-        // 1) Preferred: our own static manifest on NAS / Cloudflare. Gitee's public API
-        //    rate-limits anonymous requests (403) and api.github.com is often unreachable
-        //    on mainland mobile networks; discovery must not depend on either of them.
-        for (url in MANIFEST_URLS) {
-            val manifest = fetchManifest(url, giteeRepo, githubRepo)
-            if (manifest != null) {
-                DiagLog.add(context, TAG, "新版本来自自有清单：$url（v${manifest.version}）")
-                return manifest
+        // 1) Preferred: our own static manifest on Cloudflare / NAS, plus the raw file
+        //    in both repositories. None of them consume the releases API quota.
+        for (url in manifestUrls()) {
+            val json = getJson(url, 8000)
+            if (json == null) {
+                DiagLog.add(context, TAG, "版本清单不可用：$url")
+                continue
             }
-            DiagLog.add(context, TAG, "自有清单不可用：$url")
+            val version = json.optString("version", "").trim().removePrefix("v").removePrefix("V")
+            if (version.isEmpty()) {
+                DiagLog.add(context, TAG, "版本清单内容异常：$url")
+                continue
+            }
+            DiagLog.add(context, TAG, "新版本来自清单：$url（v$version）")
+            if (!isNewer(version)) return Discovery(null, true)
+            return Discovery(buildFromManifest(json, version, giteeRepo, githubRepo), true)
         }
 
         // 2) Fallback: GitHub / Gitee releases API (for older manifests or mirrors).
-        DiagLog.add(context, TAG, "自有清单均不可用，回退 GitHub/Gitee API")
+        DiagLog.add(context, TAG, "版本清单均不可用，回退 GitHub/Gitee API")
         val found = mutableListOf<ApiRelease>()
         if (giteeRepo.isNotEmpty()) {
             fetchApi("https://gitee.com/api/v5/repos/$giteeRepo/releases/latest", "Gitee")?.let { found.add(it) }
@@ -193,7 +221,8 @@ object UpdateChecker {
             fetchApi("https://api.github.com/repos/$githubRepo/releases/latest", "GitHub")?.let { found.add(it) }
         }
         val best = found.filter { isNewer(it.tag) }
-            .maxByOrNull { scoreOf(parseVersion(it.tag)) } ?: return null
+            .maxByOrNull { scoreOf(parseVersion(it.tag)) }
+            ?: return Discovery(null, found.isNotEmpty())
         val tag = best.tag.trim()
         val version = tag.removePrefix("v").removePrefix("V")
         val fileName = "$APK_PREFIX$version.apk"
@@ -216,14 +245,16 @@ object UpdateChecker {
         if (githubRepo.isNotEmpty()) {
             sources.add(Source("GitHub", "https://github.com/$githubRepo/releases/download/$tag/$fileName"))
         }
-        return RemoteRelease(tag, version, sources.distinctBy { it.url })
+        return Discovery(RemoteRelease(tag, version, sources.distinctBy { it.url }), true)
     }
 
-    /** Parse our own /download/update.json (published to NAS and Cloudflare on every release). */
-    private fun fetchManifest(url: String, giteeRepo: String, githubRepo: String): RemoteRelease? {
-        val json = getJson(url, 8000) ?: return null
-        val version = json.optString("version", "").trim().removePrefix("v").removePrefix("V")
-        if (version.isEmpty() || !isNewer(version)) return null
+    /** Parse our own /download/update.json (published to NAS, Cloudflare and both repos). */
+    private fun buildFromManifest(
+        json: JSONObject,
+        version: String,
+        giteeRepo: String,
+        githubRepo: String
+    ): RemoteRelease {
         val tag = json.optString("tag", "").trim().ifEmpty { "v$version" }
         val apk = json.optString("apk", "").trim().ifEmpty { "$APK_PREFIX$version.apk" }
         val sha = json.optString("sha256", "").trim()
@@ -254,6 +285,7 @@ object UpdateChecker {
         "artex.work" -> "NAS"
         "blog.artex.work" -> "Cloudflare"
         "gitee.com" -> "Gitee"
+        "raw.githubusercontent.com" -> "GitHubRaw"
         else -> "GitHub"
     }
 
@@ -599,14 +631,26 @@ object UpdateChecker {
         }
         if (archiveCode <= liveCode) return false
         if (Build.VERSION.SDK_INT >= 28) {
-            val archiveSigners = info.signingInfo?.apkContentsSigners?.map { it.hashCode() }?.toSet().orEmpty()
+            val archiveSigners = certSha256(info.signingInfo?.apkContentsSigners)
             val liveInfo = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-            val liveSigners = liveInfo.signingInfo?.apkContentsSigners?.map { it.hashCode() }?.toSet().orEmpty()
+            val liveSigners = certSha256(liveInfo.signingInfo?.apkContentsSigners)
             if (archiveSigners.isEmpty() || liveSigners.isEmpty() || archiveSigners.intersect(liveSigners).isEmpty()) {
                 return false
             }
         }
         return true
+    }
+
+    /** Compare raw certificate bytes instead of Signature.hashCode(), which varies by ROM. */
+    private fun certSha256(signers: Array<android.content.pm.Signature>?): Set<String> {
+        if (signers.isNullOrEmpty()) return emptySet()
+        return signers.mapNotNull { sig ->
+            runCatching {
+                MessageDigest.getInstance("SHA-256")
+                    .digest(sig.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+        }.toSet()
     }
 
     private fun archiveInfo(context: Context, file: File): PackageInfo? {
@@ -628,13 +672,23 @@ object UpdateChecker {
     private fun onDownloaded(context: Context, activity: Activity, apk: File, version: String) {
         pendingApk = apk
         pendingVersion = version
-        val foreground = !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()
-        if (foreground) {
+        // Always post a safety-net notification; askToInstall() clears it once the
+        // system installer actually opens. This covers background downloads and
+        // permission-settings round trips without ever failing silently.
+        notifyDownloaded(context, version)
+        if (activity.isFinishing || activity.isDestroyed) return
+        // The progress AlertDialog owns window focus until the frame after dismiss().
+        // Checking hasWindowFocus() here misclassified a foreground activity as
+        // background and skipped installation. Post to the decor view so focus has
+        // settled before we hand the APK to the system installer.
+        try {
+            activity.window.decorView.post {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    askToInstall(activity, apk, version)
+                }
+            }
+        } catch (_: Exception) {
             askToInstall(activity, apk, version)
-        } else {
-            // Background activity starts are blocked on modern Android/HarmonyOS; a tap on
-            // the notification brings MainActivity forward and resumePending() installs.
-            notifyDownloaded(context, version)
         }
     }
 
