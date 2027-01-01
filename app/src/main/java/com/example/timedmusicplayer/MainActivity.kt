@@ -75,6 +75,13 @@ class MainActivity : AppCompatActivity() {
         service?.getStatus()?.let { render(it) }
         refreshSummary()
         fitCover()
+        UpdateChecker.resumePending(this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        UpdateChecker.resumePending(this)
     }
 
     private fun fitCover() {

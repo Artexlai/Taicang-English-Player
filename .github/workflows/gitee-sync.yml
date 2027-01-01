@@ -35,7 +35,7 @@ jobs:
           if [ -z "$TAG" ] || [ -z "$ASSET" ] || [ -z "$URL" ]; then echo "no release asset found"; exit 0; fi
 
           REL_JSON=$(curl -sS --connect-timeout 10 --max-time 30 "${API}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" 2>/dev/null || echo '{}')
-          if echo "$REL_JSON" | grep -q "\"name\":\"${ASSET}\""; then
+          if echo "$REL_JSON" | python3 -c 'import sys,json; n=sys.argv[1]; d=json.load(sys.stdin) or {}; a=[x.get("name") for x in (d.get("assets") or [])]; print("yes" if n in a else "")' "$ASSET" 2>/dev/null | grep -q yes; then
             echo "Gitee already has ${ASSET} on ${TAG}, nothing to do."
             exit 0
           fi
@@ -58,8 +58,9 @@ jobs:
           done
           if [ -z "$REL_ID" ]; then echo "cannot find/create Gitee release ${TAG}"; exit 1; fi
 
-          for i in 1 2 3 4 5; do
-            CODE=$(curl -sS --connect-timeout 10 --max-time 150 -o /tmp/upload.out -w "%{http_code}" -X POST \
+          for i in 1 2 3 4 5 6; do
+            echo "[gitee] attach attempt ${i} ($(stat -c%s /tmp/${ASSET}) bytes)..."
+            CODE=$(curl -sS --connect-timeout 10 --max-time 60 --speed-limit 1024 --speed-time 20 -o /tmp/upload.out -w "%{http_code}" -X POST \
               "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}" \
               -H "Expect:" -F "file=@/tmp/${ASSET}" || echo "000")
             echo "attach attempt ${i} -> HTTP ${CODE} $(head -c 160 /tmp/upload.out 2>/dev/null | tr '\n' ' ')"
@@ -68,6 +69,6 @@ jobs:
               CHECK=$(curl -sS --connect-timeout 10 --max-time 30 "${API}/releases/${REL_ID}/attach_files?access_token=${GITEE_TOKEN}&per_page=100" 2>/dev/null || echo '[]')
               if echo "$CHECK" | grep -q "${ASSET}"; then echo "Gitee attachment verified: ${ASSET}"; exit 0; fi
             fi
-            sleep 5
+            sleep 3
           done
           echo "Gitee attachment upload failed after retries"; exit 1

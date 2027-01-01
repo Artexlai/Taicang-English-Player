@@ -152,6 +152,22 @@
     <string name="update_later">Later</string>
     <string name="update_download_failed">Download failed. Check your network and retry.</string>
     <string name="update_allow_install">Please allow installation from unknown sources first.</string>
+    <string name="update_progress_title">Updating</string>
+    <string name="update_probing">Finding the fastest download source…</string>
+    <string name="update_downloading_fmt">Downloading %1$s… %2$d%%</string>
+    <string name="update_cancel">Cancel</string>
+    <string name="update_canceled">Update canceled</string>
+    <string name="update_retry">Retry</string>
+    <string name="update_failed_title">Update download failed</string>
+    <string name="update_latest_toast">Already on the latest version %1$s</string>
+    <string name="update_check_failed">Update check failed. Check your network and try again.</string>
+    <string name="update_busy_toast">An update is already in progress.</string>
+    <string name="update_disabled_toast">In-app updates are not available in this build.</string>
+    <string name="update_downloaded_title">Update downloaded</string>
+    <string name="update_downloaded_text">%1$s is ready. Tap to install.</string>
+    <string name="update_channel_name">App updates</string>
+    <string name="check_update">Check for updates</string>
+    <string name="check_update_fmt">Check for updates (current %1$s)</string>
 
     <!-- Listening statistics -->
     <string name="stats_title">播放统计</string>

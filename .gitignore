@@ -28,3 +28,7 @@
 
 # OS
 Thumbs.db
+
+# Local secrets / tools
+gitee_token.txt
+__pycache__/

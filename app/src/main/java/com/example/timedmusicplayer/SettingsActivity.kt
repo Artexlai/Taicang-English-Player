@@ -18,6 +18,7 @@ import com.example.timedmusicplayer.service.MusicService
 import com.example.timedmusicplayer.util.PrefsStore
 import com.example.timedmusicplayer.util.ScheduleAlarmManager
 import com.example.timedmusicplayer.util.UiHelpers
+import com.example.timedmusicplayer.util.UpdateChecker
 
 /** All configuration: audio folders, weekly schedule, background reliability, about. */
 class SettingsActivity : AppCompatActivity() {
@@ -143,10 +144,12 @@ class SettingsActivity : AppCompatActivity() {
                 ScheduleAlarmManager.syncGuard(this@SettingsActivity)
             }
             btnVisitBlog.setOnClickListener { UiHelpers.openBlog(this@SettingsActivity) }
+            btnCheckUpdate.setOnClickListener { UpdateChecker.checkManually(this@SettingsActivity) }
         }
     }
 
     private fun restoreState() {
+        binding.btnCheckUpdate.text = getString(R.string.check_update_fmt, "v" + BuildConfig.VERSION_NAME)
         binding.switchScheduleEnabled.isChecked = prefs.scheduleEnabled
         binding.switchGuard.isChecked = prefs.guardEnabled
         folderAdapter.replaceAll(prefs.readFolders())

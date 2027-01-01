@@ -2,17 +2,33 @@ package com.example.timedmusicplayer.util
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import com.example.timedmusicplayer.BuildConfig
+import com.example.timedmusicplayer.MainActivity
 import com.example.timedmusicplayer.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -22,170 +38,701 @@ import java.net.URL
 
 /**
  * Optional self-update for direct distribution.
- * Checks Gitee first (fast in mainland China) with GitHub as fallback, and picks
- * the highest version among reachable sources so a lagging mirror never blocks updates.
+ *
+ * Flow: ask Gitee/GitHub for the newest tag -> build the same APK name on every
+ * channel we publish to (NAS mirror, Cloudflare mirror, Gitee asset, GitHub asset)
+ * -> probe all of them in parallel and rank by response time -> download from the
+ * fastest one (single stream, no Range needed) -> verify size, package name,
+ * version code and signing certificate -> hand the file to the system installer.
+ * If a channel fails, the next fastest one is tried automatically. Every step is
+ * written to DiagLog so a failed update on a real phone can be explained later.
+ *
  * Store builds must keep enableSelfUpdate=false.
  */
 object UpdateChecker {
-    private class Release(val tag: String, val apkUrl: String, val source: String)
+    private const val TAG = "升级"
+    private const val APK_PREFIX = "taicang-english-player-"
+    private const val UPDATE_DIR = "updates"
+    private const val APK_FILE = "taicang-player-update.apk"
+    private const val PART_FILE = "taicang-player-update.apk.part"
+    private const val NOTIFY_CHANNEL = "app_update"
+    private const val NOTIFY_ID = 2001
+    private const val AUTO_THROTTLE_MS = 10 * 60 * 1000L
+    private const val PROBE_TIMEOUT_MS = 4500
+    private const val PROBE_BYTES = 32 * 1024
+    private const val CONNECT_TIMEOUT_MS = 10_000
+    private const val READ_TIMEOUT_MS = 30_000
+    private const val MIN_APK_BYTES = 1_000_000L
+    private const val USER_AGENT = "TaicangEnglishPlayer"
 
-    private var lastCheckMs = 0L
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var lastAutoCheckMs = 0L
+    private var working = false
+    @Volatile
+    private var cancelRequested = false
 
+    private var progressDialog: AlertDialog? = null
+    private var progressBar: ProgressBar? = null
+    private var progressText: TextView? = null
+
+    @Volatile
+    private var pendingApk: File? = null
+    @Volatile
+    private var pendingVersion: String = ""
+
+    private data class Source(val name: String, val url: String)
+    private data class Asset(val name: String, val url: String)
+    private data class ApiRelease(val tag: String, val source: String, val assets: List<Asset>)
+    private data class RemoteRelease(val tag: String, val version: String, val sources: List<Source>)
+    private data class ProbeResult(val source: Source, val ms: Long, val total: Long, val ok: Boolean)
+
+    // ------------------------------------------------------------------ public API
+
+    /** Called from MainActivity.onCreate; throttled to one network check per 10 minutes. */
     fun checkIfEnabled(activity: Activity) {
         if (!BuildConfig.ENABLE_SELF_UPDATE) return
         val now = System.currentTimeMillis()
-        if (now - lastCheckMs < 10 * 60 * 1000L) return
-        lastCheckMs = now
+        if (now - lastAutoCheckMs < AUTO_THROTTLE_MS) return
+        lastAutoCheckMs = now
+        check(activity, manual = false)
+    }
 
-        CoroutineScope(Dispatchers.Main).launch {
-            val release = withContext(Dispatchers.IO) { fetchBestRelease() } ?: return@launch
-            AlertDialog.Builder(activity)
-                .setTitle(R.string.update_found_title)
-                .setMessage(activity.getString(R.string.update_found_message, "${release.tag} (${release.source})"))
-                .setPositiveButton(R.string.update_now) { _, _ ->
-                    CoroutineScope(Dispatchers.Main).launch {
-                        val apk = withContext(Dispatchers.IO) { fetchApk(activity, release.apkUrl) }
-                        if (apk == null) {
-                            Toast.makeText(activity, R.string.update_download_failed, Toast.LENGTH_LONG).show()
-                        } else {
-                            askToInstall(activity, apk)
-                        }
-                    }
+    /** Called from the settings "check for updates" button; ignores the throttle. */
+    fun checkManually(activity: Activity) {
+        if (!BuildConfig.ENABLE_SELF_UPDATE) {
+            toast(activity, R.string.update_disabled_toast)
+            return
+        }
+        check(activity, manual = true)
+    }
+
+    /**
+     * Called from MainActivity.onResume / onNewIntent. If a verified APK is waiting
+     * (downloaded while the app was in the background, or blocked on the unknown
+     * sources permission) and installation is now allowed, prompt immediately.
+     */
+    fun resumePending(activity: Activity) {
+        if (!BuildConfig.ENABLE_SELF_UPDATE) return
+        val file = pendingApk ?: return
+        val version = pendingVersion
+        if (!file.exists()) {
+            pendingApk = null
+            return
+        }
+        if (working) return
+        if (!canInstall(activity)) return
+        askToInstall(activity, file, version)
+    }
+
+    // ------------------------------------------------------------------ discovery
+
+    private fun check(activity: Activity, manual: Boolean) {
+        if (working) {
+            if (manual) toast(activity, R.string.update_busy_toast)
+            return
+        }
+        working = true
+        val appContext = activity.applicationContext
+        scope.launch {
+            try {
+                val release = withContext(Dispatchers.IO) { fetchLatestRelease() }
+                if (release == null) {
+                    DiagLog.add(appContext, TAG, "检查更新：未发现新版本或无法连接发布源")
+                    working = false
+                    if (manual) toast(activity, R.string.update_check_failed)
+                    return@launch
                 }
-                .setNegativeButton(R.string.update_later, null)
-                .show()
+                DiagLog.add(appContext, TAG, "发现新版本 v${release.version}（${release.sources.joinToString("/") { it.name }}）")
+                if (activity.isFinishing || activity.isDestroyed) {
+                    working = false
+                    return@launch
+                }
+                showFoundDialog(activity, release)
+            } catch (e: Exception) {
+                DiagLog.add(appContext, TAG, "检查更新异常：${e.javaClass.simpleName}")
+                working = false
+                if (manual) toast(activity, R.string.update_check_failed)
+            }
         }
     }
 
-    private fun fetchBestRelease(): Release? {
-        val candidates = mutableListOf<Release>()
+    private fun fetchLatestRelease(): RemoteRelease? {
+        val found = mutableListOf<ApiRelease>()
         val giteeRepo = BuildConfig.GITEE_REPO.trim()
         val githubRepo = BuildConfig.GITHUB_REPO.trim()
         if (giteeRepo.isNotEmpty()) {
-            fetchRelease("https://gitee.com/api/v5/repos/$giteeRepo/releases/latest", "Gitee")
-                ?.let { candidates.add(it) }
+            fetchApi("https://gitee.com/api/v5/repos/$giteeRepo/releases/latest", "Gitee")?.let { found.add(it) }
         }
         if (githubRepo.isNotEmpty()) {
-            fetchRelease("https://api.github.com/repos/$githubRepo/releases/latest", "GitHub")
-                ?.let { candidates.add(it) }
+            fetchApi("https://api.github.com/repos/$githubRepo/releases/latest", "GitHub")?.let { found.add(it) }
         }
-        var best: Release? = null
-        for (candidate in candidates) {
-            if (!isNewer(candidate.tag) || !isTrustedHost(candidate.apkUrl)) continue
-            val current = best
-            if (current == null || compareVersions(parseVersion(candidate.tag), parseVersion(current.tag)) > 0) {
-                best = candidate
+        val best = found.filter { isNewer(it.tag) }
+            .maxByOrNull { scoreOf(parseVersion(it.tag)) } ?: return null
+        val tag = best.tag.trim()
+        val version = tag.removePrefix("v").removePrefix("V")
+        val fileName = "$APK_PREFIX$version.apk"
+
+        val sources = mutableListOf<Source>()
+        // Our own mirrors first: no redirects, no captive portals, fastest in mainland China.
+        sources.add(Source("NAS", "https://artex.work/download/$fileName"))
+        sources.add(Source("Cloudflare", "https://blog.artex.work/download/$fileName"))
+        for (r in found) {
+            if (!r.tag.trim().equals(tag, ignoreCase = true)) continue
+            for (a in r.assets) {
+                if (a.name.equals(fileName, ignoreCase = true) && isTrustedHttps(a.url)) {
+                    sources.add(Source(r.source, a.url))
+                }
             }
         }
-        return best
+        if (giteeRepo.isNotEmpty()) {
+            sources.add(Source("Gitee", "https://gitee.com/$giteeRepo/releases/download/$tag/$fileName"))
+        }
+        if (githubRepo.isNotEmpty()) {
+            sources.add(Source("GitHub", "https://github.com/$githubRepo/releases/download/$tag/$fileName"))
+        }
+        return RemoteRelease(tag, version, sources.distinctBy { it.url })
+    }
+
+    private fun fetchApi(apiUrl: String, source: String): ApiRelease? {
+        val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("Accept", "application/vnd.github+json, application/json")
+            setRequestProperty("User-Agent", USER_AGENT)
+        }
+        return try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
+            val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val tag = json.optString("tag_name", "")
+            if (tag.isEmpty()) return null
+            val assets = mutableListOf<Asset>()
+            val arr = json.optJSONArray("assets")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val a = arr.optJSONObject(i) ?: continue
+                    val name = a.optString("name", "")
+                    val url = a.optString("browser_download_url", "")
+                        .ifEmpty { a.optString("download_url", "") }
+                        .ifEmpty { a.optString("url", "") }
+                    if (url.isNotEmpty()) assets.add(Asset(name, url))
+                }
+            }
+            ApiRelease(tag, source, assets)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun parseVersion(tag: String): List<Int> =
-        tag.trim().removePrefix("v").split(".").mapNotNull { it.toIntOrNull() }
+        tag.trim().removePrefix("v").removePrefix("V").split(".").mapNotNull { it.toIntOrNull() }
 
-    private fun compareVersions(a: List<Int>, b: List<Int>): Int {
-        for (i in 0 until maxOf(a.size, b.size)) {
-            val left = a.getOrNull(i) ?: 0
-            val right = b.getOrNull(i) ?: 0
-            if (left != right) return left.compareTo(right)
-        }
-        return 0
+    private fun scoreOf(v: List<Int>): Long {
+        var score = 0L
+        for (i in 0 until 3) score = score * 1000 + (v.getOrNull(i) ?: 0).toLong()
+        return score
     }
 
     private fun isNewer(tag: String): Boolean {
         val remote = parseVersion(tag)
         if (remote.isEmpty()) return false
-        return compareVersions(remote, parseVersion(BuildConfig.VERSION_NAME)) > 0
+        return scoreOf(remote) > scoreOf(parseVersion(BuildConfig.VERSION_NAME))
     }
 
-    private fun isTrustedHost(url: String): Boolean {
-        val host = runCatching { URL(url).host.lowercase() }.getOrNull() ?: return false
-        return host == "gitee.com" || host == "github.com" ||
+    private fun isTrustedHttps(url: String): Boolean {
+        val u = runCatching { URL(url) }.getOrNull() ?: return false
+        if (!u.protocol.equals("https", ignoreCase = true)) return false
+        val host = u.host.lowercase()
+        return host == "artex.work" || host == "blog.artex.work" ||
+            host == "gitee.com" || host == "github.com" ||
             host.endsWith(".gitee.com") || host.endsWith(".github.com") ||
             host.endsWith("githubusercontent.com")
     }
 
-    private fun fetchRelease(apiUrl: String, source: String): Release? {
-        val connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8000
-            readTimeout = 8000
-            setRequestProperty("Accept", "application/vnd.github+json, application/json")
-            setRequestProperty("User-Agent", "TaicangEnglishPlayer")
-        }
-        return try {
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-            val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-            val tag = json.optString("tag_name", "")
-            val assets = json.optJSONArray("assets") ?: return null
-            var downloadUrl = ""
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name", "")
-                if (name.endsWith(".apk", ignoreCase = true)) {
-                    downloadUrl = asset.optString("browser_download_url", "")
-                        .ifEmpty { asset.optString("download_url", "") }
-                    if (downloadUrl.isNotEmpty()) break
+    // ------------------------------------------------------------------ user dialogs
+
+    private fun showFoundDialog(activity: Activity, release: RemoteRelease) {
+        AlertDialog.Builder(activity)
+            .setTitle(R.string.update_found_title)
+            .setMessage(activity.getString(R.string.update_found_message, "v${release.version}"))
+            .setPositiveButton(R.string.update_now) { _, _ -> startDownload(activity, release) }
+            .setNegativeButton(R.string.update_later) { _, _ -> finishWork() }
+            .setOnCancelListener { finishWork() }
+            .show()
+    }
+
+    private fun showRetryDialog(activity: Activity, release: RemoteRelease) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        AlertDialog.Builder(activity)
+            .setTitle(R.string.update_failed_title)
+            .setMessage(R.string.update_download_failed)
+            .setPositiveButton(R.string.update_retry) { _, _ -> startDownload(activity, release) }
+            .setNegativeButton(R.string.update_later) { _, _ -> finishWork() }
+            .setOnCancelListener { finishWork() }
+            .show()
+    }
+
+    private fun finishWork() {
+        working = false
+    }
+
+    // ------------------------------------------------------------------ probe + download
+
+    private fun startDownload(activity: Activity, release: RemoteRelease) {
+        val appContext = activity.applicationContext
+        cancelRequested = false
+        working = true
+        DiagLog.add(appContext, TAG, "开始更新流程 v${release.version}，候选源 ${release.sources.size} 个")
+        scope.launch {
+            try {
+                val ranked = withContext(Dispatchers.IO) { rankSources(release.sources) }
+                DiagLog.add(appContext, TAG, "测速结果：" + summarizeProbe(ranked, release.sources))
+                if (ranked.isEmpty()) {
+                    working = false
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        showRetryDialog(activity, release)
+                    }
+                    return@launch
+                }
+                if (cancelRequested) {
+                    working = false
+                    return@launch
+                }
+                if (activity.isFinishing || activity.isDestroyed) {
+                    working = false
+                    return@launch
+                }
+                showProgress(activity, activity.getString(R.string.update_probing), indeterminate = true)
+
+                val dir = File(appContext.filesDir, UPDATE_DIR).apply { mkdirs() }
+                val target = File(dir, APK_FILE)
+                val part = File(dir, PART_FILE)
+
+                var verified: File? = null
+                var usedSource = ""
+                for (probe in ranked) {
+                    if (cancelRequested) break
+                    runOnUi(activity) {
+                        setProgress(activity.getString(R.string.update_downloading_fmt, "v${release.version}", 0), 0, indeterminate = false)
+                    }
+                    val file = withContext(Dispatchers.IO) {
+                        downloadAndVerify(appContext, probe.source, part, target, release.version) { pct ->
+                            runOnUi(activity) {
+                                setProgress(
+                                    activity.getString(R.string.update_downloading_fmt, "v${release.version}", pct),
+                                    pct,
+                                    indeterminate = false
+                                )
+                            }
+                        }
+                    }
+                    if (file != null) {
+                        verified = file
+                        usedSource = probe.source.name
+                        break
+                    }
+                    if (cancelRequested) break
+                    DiagLog.add(appContext, TAG, "源 ${probe.source.name} 下载或校验失败，尝试下一个")
+                }
+
+                dismissProgress()
+                if (cancelRequested) {
+                    DiagLog.add(appContext, TAG, "用户取消了更新")
+                    working = false
+                    return@launch
+                }
+                val apk = verified
+                if (apk == null) {
+                    working = false
+                    DiagLog.add(appContext, TAG, "所有下载源均失败")
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        showRetryDialog(activity, release)
+                    }
+                    return@launch
+                }
+                working = false
+                DiagLog.add(appContext, TAG, "下载校验通过：${apk.name} 来自 $usedSource（${apk.length() / 1024} KB）")
+                onDownloaded(appContext, activity, apk, release.version)
+            } catch (e: Exception) {
+                dismissProgress()
+                working = false
+                DiagLog.add(appContext, TAG, "更新流程异常：${e.javaClass.simpleName}")
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    showRetryDialog(activity, release)
                 }
             }
-            if (tag.isEmpty() || downloadUrl.isEmpty()) null else Release(tag, downloadUrl, source)
-        } catch (_: Exception) {
-            null
-        } finally {
-            connection.disconnect()
         }
     }
 
-    private fun fetchApk(context: Context, url: String): File? {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 90000
-            setRequestProperty("User-Agent", "TaicangEnglishPlayer")
-            instanceFollowRedirects = true
-        }
+    private suspend fun rankSources(sources: List<Source>): List<ProbeResult> = coroutineScope {
+        val jobs = sources.map { src -> async(Dispatchers.IO) { probe(src) } }
+        jobs.awaitAll().filter { it.ok }.sortedBy { it.ms }
+    }
+
+    private fun summarizeProbe(ranked: List<ProbeResult>, sources: List<Source>): String {
+        val okNames = ranked.map { "${it.source.name} ${it.ms}ms" }
+        val failed = sources.filter { s -> ranked.none { it.source.url == s.url } }.map { it.name }
+        return (okNames + failed.map { "$it 不可用" }).joinToString("，")
+    }
+
+    /** Small GET with Range; measures how long the first 32 KB take and learns the full size. */
+    private fun probe(src: Source): ProbeResult {
+        val started = System.nanoTime()
+        var conn: HttpURLConnection? = null
         return try {
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-            val folder = File(context.cacheDir, "updates").apply { mkdirs() }
-            val target = File(folder, "taicang-player-update.apk")
-            connection.inputStream.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
+            conn = (URL(src.url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = PROBE_TIMEOUT_MS
+                readTimeout = PROBE_TIMEOUT_MS
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Range", "bytes=0-${PROBE_BYTES - 1}")
             }
-            if (target.length() > 100_000L) target else null
+            val code = conn.responseCode
+            if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
+                return ProbeResult(src, Long.MAX_VALUE, -1, false)
+            }
+            val type = conn.contentType.orEmpty().lowercase()
+            if (type.contains("text/html")) return ProbeResult(src, Long.MAX_VALUE, -1, false)
+            val total = parseTotal(conn)
+            val buffer = ByteArray(8 * 1024)
+            var read = 0
+            conn.inputStream.use { input ->
+                while (read < PROBE_BYTES) {
+                    val n = input.read(buffer)
+                    if (n <= 0) break
+                    read += n
+                }
+            }
+            val ms = (System.nanoTime() - started) / 1_000_000
+            val ok = read >= 1024 && (total < 0 || total >= MIN_APK_BYTES)
+            ProbeResult(src, ms, total, ok)
         } catch (_: Exception) {
-            null
+            ProbeResult(src, Long.MAX_VALUE, -1, false)
         } finally {
-            connection.disconnect()
+            conn?.disconnect()
         }
     }
 
-    private fun askToInstall(activity: Activity, apk: File) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !activity.packageManager.canRequestPackageInstalls()
-        ) {
-            Toast.makeText(activity, R.string.update_allow_install, Toast.LENGTH_LONG).show()
-            try {
-                activity.startActivity(
-                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                        data = Uri.parse("package:${activity.packageName}")
+    private fun parseTotal(conn: HttpURLConnection): Long {
+        val range = conn.getHeaderField("Content-Range")
+        if (range != null && range.contains("/")) {
+            val n = range.substringAfterLast("/").trim().toLongOrNull()
+            if (n != null && n > 0) return n
+        }
+        if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+            val n = conn.contentLengthLong
+            if (n > 0) return n
+        }
+        return -1
+    }
+
+    /**
+     * Single-stream download into a .part file, then verify it is a complete,
+     * signed-by-us APK of the expected version before promoting it to the target.
+     * Returns the verified file or null; never leaves a partial file behind.
+     */
+    private fun downloadAndVerify(
+        context: Context,
+        source: Source,
+        part: File,
+        target: File,
+        version: String,
+        onProgress: (Int) -> Unit
+    ): File? {
+        var conn: HttpURLConnection? = null
+        try {
+            part.delete()
+            conn = (URL(source.url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+            val code = conn.responseCode
+            if (code != HttpURLConnection.HTTP_OK) return null
+            val type = conn.contentType.orEmpty().lowercase()
+            if (type.contains("text/html")) return null
+            val expected = conn.contentLengthLong
+            if (expected in 1L until MIN_APK_BYTES) return null
+            var written = 0L
+            var lastPct = -1
+            val buffer = ByteArray(64 * 1024)
+            conn.inputStream.use { input ->
+                part.outputStream().use { output ->
+                    while (true) {
+                        if (cancelRequested) return null
+                        val n = input.read(buffer)
+                        if (n <= 0) break
+                        output.write(buffer, 0, n)
+                        written += n
+                        if (expected > 0) {
+                            val pct = (written * 100 / expected).toInt().coerceIn(0, 100)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(pct)
+                            }
+                        }
                     }
+                }
+            }
+            if (written < MIN_APK_BYTES) return null
+            if (expected > 0 && written != expected) return null
+            if (!verifyApk(context, part, version)) return null
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) return null
+            onProgress(100)
+            return target
+        } catch (_: Exception) {
+            return null
+        } finally {
+            conn?.disconnect()
+            if (part.exists() && !part.isDirectory) part.delete()
+        }
+    }
+
+    private fun verifyApk(context: Context, file: File, version: String): Boolean {
+        val info: PackageInfo = archiveInfo(context, file) ?: return false
+        if (info.packageName != context.packageName) return false
+        val archiveName = info.versionName.orEmpty().trim()
+        if (archiveName.isNotEmpty() && archiveName != version) return false
+        val archiveCode = if (Build.VERSION.SDK_INT >= 28) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+        val liveCode = if (Build.VERSION.SDK_INT >= 28) {
+            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionCode.toLong()
+        }
+        if (archiveCode <= liveCode) return false
+        if (Build.VERSION.SDK_INT >= 28) {
+            val archiveSigners = info.signingInfo?.apkContentsSigners?.map { it.hashCode() }?.toSet().orEmpty()
+            val liveInfo = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val liveSigners = liveInfo.signingInfo?.apkContentsSigners?.map { it.hashCode() }?.toSet().orEmpty()
+            if (archiveSigners.isEmpty() || liveSigners.isEmpty() || archiveSigners.intersect(liveSigners).isEmpty()) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun archiveInfo(context: Context, file: File): PackageInfo? {
+        return try {
+            val pm = context.packageManager
+            if (Build.VERSION.SDK_INT >= 28) {
+                pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(file.absolutePath, 0)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // ------------------------------------------------------------------ install
+
+    private fun onDownloaded(context: Context, activity: Activity, apk: File, version: String) {
+        pendingApk = apk
+        pendingVersion = version
+        val foreground = !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()
+        if (foreground) {
+            askToInstall(activity, apk, version)
+        } else {
+            // Background activity starts are blocked on modern Android/HarmonyOS; a tap on
+            // the notification brings MainActivity forward and resumePending() installs.
+            notifyDownloaded(context, version)
+        }
+    }
+
+    private fun canInstall(context: Context): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            context.packageManager.canRequestPackageInstalls()
+    }
+
+    private fun askToInstall(activity: Activity, file: File, version: String) {
+        if (!file.exists()) return
+        if (!canInstall(activity)) {
+            DiagLog.add(activity, TAG, "尚未允许安装未知来源应用，跳转系统设置")
+            toast(activity, R.string.update_allow_install)
+            val packageUri = Uri.parse("package:${activity.packageName}")
+            val ok = try {
+                activity.startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, packageUri)
                 )
+                true
             } catch (_: Exception) {
+                false
+            }
+            if (!ok) {
+                try {
+                    activity.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
+                    )
+                } catch (e: Exception) {
+                    DiagLog.add(activity, TAG, "打开系统设置失败：${e.javaClass.simpleName}")
+                }
             }
             return
         }
-        val uri = FileProvider.getUriForFile(
-            activity,
-            "${activity.packageName}.fileprovider",
-            apk
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
         try {
+            val uri = FileProvider.getUriForFile(
+                activity,
+                "${activity.packageName}.fileprovider",
+                file
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = ClipData.newRawUri("apk", uri)
+            }
+            pendingApk = null
+            pendingVersion = ""
             activity.startActivity(intent)
+            DiagLog.add(activity, TAG, "已拉起系统安装器 v$version")
+            try {
+                NotificationManagerCompat.from(activity).cancel(NOTIFY_ID)
+            } catch (_: Exception) {
+            }
+        } catch (e: Exception) {
+            pendingApk = file
+            DiagLog.add(activity, TAG, "拉起安装器失败：${e.javaClass.simpleName}")
+            toast(activity, R.string.update_download_failed)
+            // Last resort: open the mirror in the browser; downloads there are not
+            // subject to in-app install restrictions and the user can tap the APK.
+            try {
+                val fallback = "https://artex.work/download/$APK_PREFIX$version.apk"
+                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fallback)))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun notifyDownloaded(context: Context, version: String) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        NOTIFY_CHANNEL,
+                        context.getString(R.string.update_channel_name),
+                        NotificationManager.IMPORTANCE_HIGH
+                    )
+                )
+            }
+            val intent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pi = PendingIntent.getActivity(context, NOTIFY_ID, intent, flags)
+            val notification = NotificationCompat.Builder(context, NOTIFY_CHANNEL)
+                .setSmallIcon(R.mipmap.ic_launcher_foreground)
+                .setContentTitle(context.getString(R.string.update_downloaded_title))
+                .setContentText(context.getString(R.string.update_downloaded_text, "v$version"))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            NotificationManagerCompat.from(context).notify(NOTIFY_ID, notification)
+            DiagLog.add(context, TAG, "后台下载完成，已发通知提示安装 v$version")
+        } catch (e: Exception) {
+            DiagLog.add(context, TAG, "发送更新通知失败：${e.javaClass.simpleName}")
+        }
+    }
+
+    // ------------------------------------------------------------------ progress dialog
+
+    private fun showProgress(activity: Activity, text: String, indeterminate: Boolean) {
+        dismissProgress()
+        try {
+            val density = activity.resources.displayMetrics.density
+            val pad = (20 * density).toInt()
+            val box = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(pad, pad, pad, pad / 2)
+            }
+            val tv = TextView(activity).apply {
+                this.text = text
+                textSize = 14f
+            }
+            val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                progress = 0
+                this.isIndeterminate = indeterminate
+            }
+            box.addView(tv)
+            box.addView(
+                bar,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (12 * density).toInt() }
+            )
+            progressText = tv
+            progressBar = bar
+            progressDialog = AlertDialog.Builder(activity)
+                .setTitle(R.string.update_progress_title)
+                .setView(box)
+                .setCancelable(false)
+                .setNegativeButton(R.string.update_cancel) { _, _ -> requestCancel(activity) }
+                .show()
         } catch (_: Exception) {
-            Toast.makeText(activity, R.string.update_download_failed, Toast.LENGTH_LONG).show()
+            progressDialog = null
+        }
+    }
+
+    private fun setProgress(text: String, pct: Int, indeterminate: Boolean) {
+        try {
+            progressText?.text = text
+            progressBar?.let {
+                it.isIndeterminate = indeterminate
+                if (!indeterminate) it.progress = pct.coerceIn(0, 100)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun dismissProgress() {
+        try {
+            progressDialog?.dismiss()
+        } catch (_: Exception) {
+        }
+        progressDialog = null
+        progressBar = null
+        progressText = null
+    }
+
+    private fun requestCancel(activity: Activity) {
+        cancelRequested = true
+        dismissProgress()
+        toast(activity, R.string.update_canceled)
+    }
+
+    // ------------------------------------------------------------------ small helpers
+
+    private fun runOnUi(activity: Activity, block: () -> Unit) {
+        try {
+            activity.runOnUiThread {
+                if (!activity.isFinishing && !activity.isDestroyed) block()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun toast(activity: Activity, resId: Int) {
+        try {
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                Toast.makeText(activity, resId, Toast.LENGTH_SHORT).show()
+            }
+        } catch (_: Exception) {
         }
     }
 }
