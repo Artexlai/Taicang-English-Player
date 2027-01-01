@@ -35,6 +35,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * Optional self-update for direct distribution.
@@ -58,12 +59,16 @@ object UpdateChecker {
     private const val NOTIFY_CHANNEL = "app_update"
     private const val NOTIFY_ID = 2001
     private const val AUTO_THROTTLE_MS = 10 * 60 * 1000L
-    private const val PROBE_TIMEOUT_MS = 4500
+    private const val PROBE_TIMEOUT_MS = 6000
     private const val PROBE_BYTES = 32 * 1024
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 30_000
     private const val MIN_APK_BYTES = 1_000_000L
     private const val USER_AGENT = "TaicangEnglishPlayer"
+    private val MANIFEST_URLS = listOf(
+        "https://artex.work/download/update.json",
+        "https://blog.artex.work/download/update.json"
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lastAutoCheckMs = 0L
@@ -83,7 +88,13 @@ object UpdateChecker {
     private data class Source(val name: String, val url: String)
     private data class Asset(val name: String, val url: String)
     private data class ApiRelease(val tag: String, val source: String, val assets: List<Asset>)
-    private data class RemoteRelease(val tag: String, val version: String, val sources: List<Source>)
+    private data class RemoteRelease(
+        val tag: String,
+        val version: String,
+        val sources: List<Source>,
+        val sha256: String = "",
+        val size: Long = -1L
+    )
     private data class ProbeResult(val source: Source, val ms: Long, val total: Long, val ok: Boolean)
 
     // ------------------------------------------------------------------ public API
@@ -135,7 +146,7 @@ object UpdateChecker {
         val appContext = activity.applicationContext
         scope.launch {
             try {
-                val release = withContext(Dispatchers.IO) { fetchLatestRelease() }
+                val release = withContext(Dispatchers.IO) { fetchLatestRelease(appContext) }
                 if (release == null) {
                     DiagLog.add(appContext, TAG, "检查更新：未发现新版本或无法连接发布源")
                     working = false
@@ -156,10 +167,25 @@ object UpdateChecker {
         }
     }
 
-    private fun fetchLatestRelease(): RemoteRelease? {
-        val found = mutableListOf<ApiRelease>()
+    private fun fetchLatestRelease(context: Context): RemoteRelease? {
         val giteeRepo = BuildConfig.GITEE_REPO.trim()
         val githubRepo = BuildConfig.GITHUB_REPO.trim()
+
+        // 1) Preferred: our own static manifest on NAS / Cloudflare. Gitee's public API
+        //    rate-limits anonymous requests (403) and api.github.com is often unreachable
+        //    on mainland mobile networks; discovery must not depend on either of them.
+        for (url in MANIFEST_URLS) {
+            val manifest = fetchManifest(url, giteeRepo, githubRepo)
+            if (manifest != null) {
+                DiagLog.add(context, TAG, "新版本来自自有清单：$url（v${manifest.version}）")
+                return manifest
+            }
+            DiagLog.add(context, TAG, "自有清单不可用：$url")
+        }
+
+        // 2) Fallback: GitHub / Gitee releases API (for older manifests or mirrors).
+        DiagLog.add(context, TAG, "自有清单均不可用，回退 GitHub/Gitee API")
+        val found = mutableListOf<ApiRelease>()
         if (giteeRepo.isNotEmpty()) {
             fetchApi("https://gitee.com/api/v5/repos/$giteeRepo/releases/latest", "Gitee")?.let { found.add(it) }
         }
@@ -193,36 +219,81 @@ object UpdateChecker {
         return RemoteRelease(tag, version, sources.distinctBy { it.url })
     }
 
-    private fun fetchApi(apiUrl: String, source: String): ApiRelease? {
-        val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8000
-            readTimeout = 8000
+    /** Parse our own /download/update.json (published to NAS and Cloudflare on every release). */
+    private fun fetchManifest(url: String, giteeRepo: String, githubRepo: String): RemoteRelease? {
+        val json = getJson(url, 8000) ?: return null
+        val version = json.optString("version", "").trim().removePrefix("v").removePrefix("V")
+        if (version.isEmpty() || !isNewer(version)) return null
+        val tag = json.optString("tag", "").trim().ifEmpty { "v$version" }
+        val apk = json.optString("apk", "").trim().ifEmpty { "$APK_PREFIX$version.apk" }
+        val sha = json.optString("sha256", "").trim()
+        val size = json.optLong("size", -1L)
+
+        val sources = mutableListOf<Source>()
+        val arr = json.optJSONArray("sources")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i, "").trim()
+                if (isTrustedHttps(u) && u.endsWith("/$apk", ignoreCase = true)) {
+                    sources.add(Source(sourceName(u), u))
+                }
+            }
+        }
+        sources.add(Source("NAS", "https://artex.work/download/$apk"))
+        sources.add(Source("Cloudflare", "https://blog.artex.work/download/$apk"))
+        if (giteeRepo.isNotEmpty()) {
+            sources.add(Source("Gitee", "https://gitee.com/$giteeRepo/releases/download/$tag/$apk"))
+        }
+        if (githubRepo.isNotEmpty()) {
+            sources.add(Source("GitHub", "https://github.com/$githubRepo/releases/download/$tag/$apk"))
+        }
+        return RemoteRelease(tag, version, sources.distinctBy { it.url }, sha, size)
+    }
+
+    private fun sourceName(url: String): String = when (URL(url).host.lowercase()) {
+        "artex.work" -> "NAS"
+        "blog.artex.work" -> "Cloudflare"
+        "gitee.com" -> "Gitee"
+        else -> "GitHub"
+    }
+
+    private fun getJson(url: String, timeoutMs: Int): JSONObject? {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            instanceFollowRedirects = true
             setRequestProperty("Accept", "application/vnd.github+json, application/json")
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("Pragma", "no-cache")
             setRequestProperty("User-Agent", USER_AGENT)
         }
         return try {
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
-            val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            val tag = json.optString("tag_name", "")
-            if (tag.isEmpty()) return null
-            val assets = mutableListOf<Asset>()
-            val arr = json.optJSONArray("assets")
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val a = arr.optJSONObject(i) ?: continue
-                    val name = a.optString("name", "")
-                    val url = a.optString("browser_download_url", "")
-                        .ifEmpty { a.optString("download_url", "") }
-                        .ifEmpty { a.optString("url", "") }
-                    if (url.isNotEmpty()) assets.add(Asset(name, url))
-                }
-            }
-            ApiRelease(tag, source, assets)
+            JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         } catch (_: Exception) {
             null
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun fetchApi(apiUrl: String, source: String): ApiRelease? {
+        val json = getJson(apiUrl, 8000) ?: return null
+        val tag = json.optString("tag_name", "")
+        if (tag.isEmpty()) return null
+        val assets = mutableListOf<Asset>()
+        val arr = json.optJSONArray("assets")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val a = arr.optJSONObject(i) ?: continue
+                val name = a.optString("name", "")
+                val url = a.optString("browser_download_url", "")
+                    .ifEmpty { a.optString("download_url", "") }
+                    .ifEmpty { a.optString("url", "") }
+                if (url.isNotEmpty()) assets.add(Asset(name, url))
+            }
+        }
+        return ApiRelease(tag, source, assets)
     }
 
     private fun parseVersion(tag: String): List<Int> =
@@ -317,7 +388,10 @@ object UpdateChecker {
                         setProgress(activity.getString(R.string.update_downloading_fmt, "v${release.version}", 0), 0, indeterminate = false)
                     }
                     val file = withContext(Dispatchers.IO) {
-                        downloadAndVerify(appContext, probe.source, part, target, release.version) { pct ->
+                        downloadAndVerify(
+                            appContext, probe.source, part, target,
+                            release.version, release.sha256, release.size
+                        ) { pct ->
                             runOnUi(activity) {
                                 setProgress(
                                     activity.getString(R.string.update_downloading_fmt, "v${release.version}", pct),
@@ -438,6 +512,8 @@ object UpdateChecker {
         part: File,
         target: File,
         version: String,
+        expectedSha256: String,
+        expectedSize: Long,
         onProgress: (Int) -> Unit
     ): File? {
         var conn: HttpURLConnection? = null
@@ -455,6 +531,9 @@ object UpdateChecker {
             if (type.contains("text/html")) return null
             val expected = conn.contentLengthLong
             if (expected in 1L until MIN_APK_BYTES) return null
+            val digest = if (expectedSha256.length == 64) {
+                runCatching { MessageDigest.getInstance("SHA-256") }.getOrNull()
+            } else null
             var written = 0L
             var lastPct = -1
             val buffer = ByteArray(64 * 1024)
@@ -465,6 +544,7 @@ object UpdateChecker {
                         val n = input.read(buffer)
                         if (n <= 0) break
                         output.write(buffer, 0, n)
+                        digest?.update(buffer, 0, n)
                         written += n
                         if (expected > 0) {
                             val pct = (written * 100 / expected).toInt().coerceIn(0, 100)
@@ -478,12 +558,21 @@ object UpdateChecker {
             }
             if (written < MIN_APK_BYTES) return null
             if (expected > 0 && written != expected) return null
+            if (expectedSize > 0 && written != expectedSize) return null
+            if (digest != null) {
+                val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actual.equals(expectedSha256, ignoreCase = true)) {
+                    DiagLog.add(context, TAG, "源 ${source.name} 下载文件 SHA-256 不匹配")
+                    return null
+                }
+            }
             if (!verifyApk(context, part, version)) return null
             if (target.exists()) target.delete()
             if (!part.renameTo(target)) return null
             onProgress(100)
             return target
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DiagLog.add(context, TAG, "源 ${source.name} 下载异常：${e.javaClass.simpleName}")
             return null
         } finally {
             conn?.disconnect()
