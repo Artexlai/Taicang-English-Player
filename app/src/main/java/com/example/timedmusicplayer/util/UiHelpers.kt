@@ -11,6 +11,7 @@ import android.os.Build
 import android.graphics.Typeface
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.View.MeasureSpec
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.GridLayout
@@ -343,12 +344,22 @@ object UiHelpers {
             setLineSpacing(0f, 1.12f)
             setPadding(44, 28, 44, 12)
         }
-        val scroll = ScrollView(activity).apply { addView(tv) }
+        // Cap the log viewport so a long log never pushes the dialog buttons
+        // off-screen (the dialog would otherwise grow past the display and
+        // leave no way to close it).
+        val maxHeight = (activity.resources.displayMetrics.heightPixels * 0.55f).toInt()
+        val scroll = object : ScrollView(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val capped = MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, capped)
+            }
+        }
+        scroll.addView(tv)
         AlertDialog.Builder(activity)
             .setTitle(R.string.diag_log_title)
             .setMessage(R.string.diag_log_hint)
             .setView(scroll)
-            .setPositiveButton(android.R.string.ok, null)
+            .setPositiveButton(R.string.diag_log_close, null)
             .setNeutralButton(R.string.diag_log_copy) { _, _ ->
                 try {
                     val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
