@@ -83,6 +83,8 @@ object UpdateChecker {
     private var lastAutoCheckMs = 0L
     private var working = false
     @Volatile
+    private var lastFailKind: String = ""
+    @Volatile
     private var cancelRequested = false
 
     private var progressDialog: AlertDialog? = null
@@ -365,8 +367,28 @@ object UpdateChecker {
             .show()
     }
 
-    private fun showRetryDialog(activity: Activity, release: RemoteRelease) {
+    private fun showRetryDialog(activity: Activity, release: RemoteRelease, verifyFailed: Boolean = false) {
         if (activity.isFinishing || activity.isDestroyed) return
+        if (verifyFailed) {
+            // The bytes arrived and matched the manifest, but this device refused the
+            // APK locally (e.g. API 28/29 signing check bug in older builds). Do not
+            // mislead the user with a "check your network" message.
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.update_verify_failed_title)
+                .setMessage(R.string.update_verify_failed_message)
+                .setPositiveButton(R.string.update_manual_download) { _, _ ->
+                    finishWork()
+                    try {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW,
+                            Uri.parse("https://blog.artex.work/manual/")))
+                    } catch (_: Exception) {
+                    }
+                }
+                .setNegativeButton(R.string.update_later) { _, _ -> finishWork() }
+                .setOnCancelListener { finishWork() }
+                .show()
+            return
+        }
         AlertDialog.Builder(activity)
             .setTitle(R.string.update_failed_title)
             .setMessage(R.string.update_download_failed)
@@ -414,6 +436,7 @@ object UpdateChecker {
 
                 var verified: File? = null
                 var usedSource = ""
+                var sawVerifyFailure = false
                 for (probe in ranked) {
                     if (cancelRequested) break
                     runOnUi(activity) {
@@ -439,7 +462,9 @@ object UpdateChecker {
                         break
                     }
                     if (cancelRequested) break
-                    DiagLog.add(appContext, TAG, "源 ${probe.source.name} 下载或校验失败，尝试下一个")
+                    val kind = lastFailKind
+                    if (kind.startsWith("verify")) sawVerifyFailure = true
+                    DiagLog.add(appContext, TAG, "源 ${probe.source.name} 下载或校验失败（$kind），尝试下一个")
                 }
 
                 dismissProgress()
@@ -451,9 +476,9 @@ object UpdateChecker {
                 val apk = verified
                 if (apk == null) {
                     working = false
-                    DiagLog.add(appContext, TAG, "所有下载源均失败")
+                    DiagLog.add(appContext, TAG, "所有下载源均失败（verifyFailed=$sawVerifyFailure）")
                     if (!activity.isFinishing && !activity.isDestroyed) {
-                        showRetryDialog(activity, release)
+                        showRetryDialog(activity, release, verifyFailed = sawVerifyFailure)
                     }
                     return@launch
                 }
@@ -549,6 +574,7 @@ object UpdateChecker {
         onProgress: (Int) -> Unit
     ): File? {
         var conn: HttpURLConnection? = null
+        lastFailKind = ""
         try {
             part.delete()
             conn = (URL(source.url).openConnection() as HttpURLConnection).apply {
@@ -556,13 +582,16 @@ object UpdateChecker {
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", USER_AGENT)
+                // Never let the platform transparently gunzip: Content-Length would
+                // then describe the compressed bytes while we count inflated ones.
+                setRequestProperty("Accept-Encoding", "identity")
             }
             val code = conn.responseCode
-            if (code != HttpURLConnection.HTTP_OK) return null
+            if (code != HttpURLConnection.HTTP_OK) { lastFailKind = "network:HTTP $code"; return null }
             val type = conn.contentType.orEmpty().lowercase()
-            if (type.contains("text/html")) return null
+            if (type.contains("text/html")) { lastFailKind = "network:返回网页"; return null }
             val expected = conn.contentLengthLong
-            if (expected in 1L until MIN_APK_BYTES) return null
+            if (expected in 1L until MIN_APK_BYTES) { lastFailKind = "network:响应大小异常($expected)"; return null }
             val digest = if (expectedSha256.length == 64) {
                 runCatching { MessageDigest.getInstance("SHA-256") }.getOrNull()
             } else null
@@ -588,22 +617,27 @@ object UpdateChecker {
                     }
                 }
             }
-            if (written < MIN_APK_BYTES) return null
-            if (expected > 0 && written != expected) return null
-            if (expectedSize > 0 && written != expectedSize) return null
+            if (written < MIN_APK_BYTES) { lastFailKind = "network:下载字节不足($written)"; return null }
+            if (expected > 0 && written != expected) { lastFailKind = "network:长度不一致($written≠$expected)"; return null }
+            if (expectedSize > 0 && written != expectedSize) { lastFailKind = "network:与清单大小不符(${written}≠$expectedSize)"; return null }
             if (digest != null) {
                 val actual = digest.digest().joinToString("") { "%02x".format(it) }
                 if (!actual.equals(expectedSha256, ignoreCase = true)) {
+                    lastFailKind = "network:SHA-256不匹配"
                     DiagLog.add(context, TAG, "源 ${source.name} 下载文件 SHA-256 不匹配")
                     return null
                 }
             }
-            if (!verifyApk(context, part, version)) return null
+            if (!verifyApk(context, part, version)) {
+                lastFailKind = "verify:APK校验未通过"
+                return null
+            }
             if (target.exists()) target.delete()
-            if (!part.renameTo(target)) return null
+            if (!part.renameTo(target)) { lastFailKind = "local:保存文件失败"; return null }
             onProgress(100)
             return target
         } catch (e: Exception) {
+            lastFailKind = "network:${e.javaClass.simpleName}"
             DiagLog.add(context, TAG, "源 ${source.name} 下载异常：${e.javaClass.simpleName}")
             return null
         } finally {
@@ -613,10 +647,19 @@ object UpdateChecker {
     }
 
     private fun verifyApk(context: Context, file: File, version: String): Boolean {
-        val info: PackageInfo = archiveInfo(context, file) ?: return false
-        if (info.packageName != context.packageName) return false
+        val info: PackageInfo = archiveInfo(context, file) ?: run {
+            DiagLog.add(context, TAG, "APK 校验失败：系统无法解析安装包")
+            return false
+        }
+        if (info.packageName != context.packageName) {
+            DiagLog.add(context, TAG, "APK 校验失败：包名不符（${info.packageName}）")
+            return false
+        }
         val archiveName = info.versionName.orEmpty().trim()
-        if (archiveName.isNotEmpty() && archiveName != version) return false
+        if (archiveName.isNotEmpty() && archiveName != version) {
+            DiagLog.add(context, TAG, "APK 校验失败：版本名不符（$archiveName ≠ $version）")
+            return false
+        }
         val archiveCode = if (Build.VERSION.SDK_INT >= 28) {
             info.longVersionCode
         } else {
@@ -629,16 +672,39 @@ object UpdateChecker {
             @Suppress("DEPRECATION")
             context.packageManager.getPackageInfo(context.packageName, 0).versionCode.toLong()
         }
-        if (archiveCode <= liveCode) return false
+        if (archiveCode <= liveCode) {
+            DiagLog.add(context, TAG, "APK 校验失败：版本号未提升（$archiveCode ≤ $liveCode）")
+            return false
+        }
         if (Build.VERSION.SDK_INT >= 28) {
-            val archiveSigners = certSha256(info.signingInfo?.apkContentsSigners)
-            val liveInfo = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-            val liveSigners = certSha256(liveInfo.signingInfo?.apkContentsSigners)
+            val archiveSigners = signersFrom(info)
+            val liveInfo = context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+            )
+            val liveSigners = signersFrom(liveInfo)
             if (archiveSigners.isEmpty() || liveSigners.isEmpty() || archiveSigners.intersect(liveSigners).isEmpty()) {
+                DiagLog.add(context, TAG, "APK 校验失败：签名不一致（安装包 ${archiveSigners.size} 个/本机 ${liveSigners.size} 个）")
                 return false
             }
         }
         return true
+    }
+
+    /**
+     * Signer certs of a PackageInfo. On API 28/29 (and some Android 13 OEM builds)
+     * getPackageArchiveInfo() only fills archive signers when GET_SIGNATURES was
+     * requested; signingInfo comes back null if GET_SIGNING_CERTIFICATES is passed
+     * alone. Prefer signingInfo, then fall back to the legacy signatures array.
+     */
+    private fun signersFrom(info: PackageInfo): Set<String> {
+        if (Build.VERSION.SDK_INT >= 28) {
+            val modern = certSha256(info.signingInfo?.apkContentsSigners)
+            if (modern.isNotEmpty()) return modern
+        }
+        @Suppress("DEPRECATION")
+        val legacy = info.signatures
+        return certSha256(legacy)
     }
 
     /** Compare raw certificate bytes instead of Signature.hashCode(), which varies by ROM. */
@@ -657,7 +723,11 @@ object UpdateChecker {
         return try {
             val pm = context.packageManager
             if (Build.VERSION.SDK_INT >= 28) {
-                pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                // Request legacy GET_SIGNATURES together with GET_SIGNING_CERTIFICATES:
+                // archive parsing on API 28/29 ignores the latter on its own.
+                @Suppress("DEPRECATION")
+                val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+                pm.getPackageArchiveInfo(file.absolutePath, flags)
             } else {
                 @Suppress("DEPRECATION")
                 pm.getPackageArchiveInfo(file.absolutePath, 0)

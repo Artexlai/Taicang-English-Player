@@ -151,6 +151,9 @@
     <string name="update_now">Update</string>
     <string name="update_later">Later</string>
     <string name="update_download_failed">Download failed. Check your network and retry.</string>
+    <string name="update_verify_failed_title">Update verification failed</string>
+    <string name="update_verify_failed_message">The update was downloaded completely, but this phone could not verify the package (older builds have a flaw on some Android 9/10 systems). Tap "Manual download" to open the manual page and install the latest version once (no uninstall needed, your data is kept). Automatic updates will work after that.</string>
+    <string name="update_manual_download">Manual download</string>
     <string name="update_allow_install">Please allow installation from unknown sources first.</string>
     <string name="update_progress_title">Updating</string>
     <string name="update_probing">Finding the fastest download source…</string>
