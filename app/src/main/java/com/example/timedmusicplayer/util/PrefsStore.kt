@@ -271,6 +271,11 @@ class PrefsStore(context: Context) {
         get() = sp.getBoolean(KEY_GUARD_ENABLED, true)
         set(value) { sp.edit().putBoolean(KEY_GUARD_ENABLED, value).apply() }
 
+    /** Speaker output gain in dB, 0..6 in 1 dB steps; 0 means no boost. */
+    var gainDb: Int
+        get() = sp.getInt(KEY_GAIN_DB, 0).coerceIn(0, 6)
+        set(value) { sp.edit().putInt(KEY_GAIN_DB, value.coerceIn(0, 6)).apply() }
+
     companion object {
         const val PREFS_NAME = "music_service_prefs"
         private const val KEY_FOLDERS = "folders_json"
@@ -292,5 +297,6 @@ class PrefsStore(context: Context) {
         private const val KEY_LANGUAGE = "language_mode"
         private const val KEY_MANUAL_PAUSE_UNTIL = "manual_pause_until_ms"
         private const val KEY_GUARD_ENABLED = "guard_service_enabled"
+        private const val KEY_GAIN_DB = "audio_gain_db"
     }
 }

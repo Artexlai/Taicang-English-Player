@@ -172,14 +172,20 @@
     <!-- Listening statistics -->
     <string name="stats_title">播放统计</string>
     <string name="stats_button">播放统计</string>
-    <string name="stats_today">今日</string>
-    <string name="stats_week">本周</string>
-    <string name="stats_month">本月</string>
+    <string name="stats_today">当日</string>
+    <string name="stats_week">当周</string>
+    <string name="stats_month">当月</string>
     <string name="stats_total_label">累计播放时长</string>
-    <string name="stats_summary_format">播放 %1$d 次 · 活跃 %2$d 天</string>
+    <string name="stats_summary_format">完整播放 %1$d 次 · 活跃 %2$d 天</string>
     <string name="stats_trend_day">近 7 天时长趋势</string>
-    <string name="stats_trend_month">近 4 周时长趋势</string>
-    <string name="stats_folders_title">各音频目录播放次数</string>
+    <string name="stats_trend_month">当月每日时长趋势</string>
+    <string name="stats_folders_title">各音频目录完整播放次数</string>
+    <string name="stats_complete_note">一首音频从头到尾完整播完才算 1 次，跨定时时段也会累计</string>
+    <string name="stats_tracks_title">各音频文件完整播放次数</string>
+    <string name="stats_tracks_empty">暂无完整播放记录，完整听完一首音频后会自动统计</string>
+    <string name="stats_calendar">日历</string>
+    <string name="stats_month_format">%1$d 年 %2$d 月</string>
+    <string name="stats_day_format">%1$d 日</string>
     <string name="stats_empty">暂无播放记录，开始播放后会自动统计</string>
     <string name="stats_clear">清空统计</string>
     <string name="stats_clear_confirm">确定清空全部播放统计吗？此操作不可恢复。</string>
@@ -188,4 +194,12 @@
     <string name="stats_duration_hm">%1$d 小时 %2$d 分</string>
     <string name="stats_duration_ms">%1$d 分 %2$d 秒</string>
     <string name="stats_duration_seconds">%1$d 秒</string>
+
+    <!-- Speaker gain -->
+    <string name="gain_title">外放音量增强</string>
+    <string name="gain_desc">手机外放声音偏小时可逐档提高，最高 +6 dB。建议仅扬声器外放时使用，戴耳机或接蓝牙音箱时请调回 0。</string>
+    <string name="gain_value_format">+%1$d dB</string>
+    <string name="gain_off_label">关闭（默认）</string>
+    <string name="gain_minus">减小音量增益</string>
+    <string name="gain_plus">增大音量增益</string>
 </resources>

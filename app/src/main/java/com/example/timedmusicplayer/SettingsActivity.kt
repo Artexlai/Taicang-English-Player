@@ -143,15 +143,39 @@ class SettingsActivity : AppCompatActivity() {
                 prefs.guardEnabled = isChecked
                 ScheduleAlarmManager.syncGuard(this@SettingsActivity)
             }
+            btnGainMinus.setOnClickListener { adjustGain(-1) }
+            btnGainPlus.setOnClickListener { adjustGain(1) }
             btnVisitBlog.setOnClickListener { UiHelpers.openBlog(this@SettingsActivity) }
             btnCheckUpdate.setOnClickListener { UpdateChecker.checkManually(this@SettingsActivity) }
         }
+    }
+
+    private fun adjustGain(delta: Int) {
+        val next = (prefs.gainDb + delta).coerceIn(0, 6)
+        prefs.gainDb = next
+        musicService?.setGainDb(next)
+        if (musicService == null && MusicService.isRunning) {
+            startService(Intent(this, MusicService::class.java).apply {
+                action = MusicService.ACTION_GAIN_SYNC
+            })
+        }
+        renderGain()
+    }
+
+    private fun renderGain() {
+        val db = prefs.gainDb
+        binding.tvGainValue.text = if (db == 0) {
+            getString(R.string.gain_off_label)
+        } else getString(R.string.gain_value_format, db)
+        binding.btnGainMinus.isEnabled = db > 0
+        binding.btnGainPlus.isEnabled = db < 6
     }
 
     private fun restoreState() {
         binding.btnCheckUpdate.text = getString(R.string.check_update_fmt, "v" + BuildConfig.VERSION_NAME)
         binding.switchScheduleEnabled.isChecked = prefs.scheduleEnabled
         binding.switchGuard.isChecked = prefs.guardEnabled
+        renderGain()
         folderAdapter.replaceAll(prefs.readFolders())
         slotAdapter.submitList(prefs.readSlots())
         refreshSummaries()

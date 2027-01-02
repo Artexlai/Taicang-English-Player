@@ -27,14 +27,20 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioOffloadSupport
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.ShuffleOrder
 import com.example.timedmusicplayer.MainActivity
 import com.example.timedmusicplayer.R
+import com.example.timedmusicplayer.audio.AudioGainProcessor
 import com.example.timedmusicplayer.model.MusicFolder
 import com.example.timedmusicplayer.model.TrackItem
 import com.example.timedmusicplayer.util.AudioFormats
 import com.example.timedmusicplayer.util.DiagLog
+import com.example.timedmusicplayer.util.ListenState
 import com.example.timedmusicplayer.util.NaturalOrderComparator
 import com.example.timedmusicplayer.util.PrefsStore
 import com.example.timedmusicplayer.util.ScheduleAlarmManager
@@ -56,6 +62,7 @@ class MusicService : Service() {
 
     private var exo: ExoPlayer? = null
     private var exoListener: Player.Listener? = null
+    private var gainProcessor: AudioGainProcessor? = null
     private var audioWakeLock: PowerManager.WakeLock? = null
     private var foregroundActive = false
 
@@ -75,6 +82,7 @@ class MusicService : Service() {
     private var statsLastWallMs = 0L
     private var statsLastFolderKey = ""
     private var statsLastFolderPlayMs = 0L
+    private var lastTrackPosMs = -1L
 
     /** True while the user or a schedule intends audio to be playing. */
     private var playbackWanted = false
@@ -157,6 +165,7 @@ class MusicService : Service() {
                     settleIdle()
                 }
             }
+            ACTION_GAIN_SYNC -> gainProcessor?.setGainDb(store.gainDb)
             else -> {
                 ScheduleAlarmManager.rescheduleAll(this)
                 // START_STICKY restart after a process kill: resume only when a window is
@@ -377,7 +386,19 @@ class MusicService : Service() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .setUsage(C.USAGE_MEDIA)
             .build()
-        val p = ExoPlayer.Builder(this)
+        val gain = AudioGainProcessor().apply { setGainDb(store.gainDb) }
+        gainProcessor = gain
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setAudioProcessors(arrayOf(gain))
+                .setAudioOffloadSupportProvider { _, _ -> AudioOffloadSupport.DEFAULT_UNSUPPORTED }
+                .build()
+        }
+        val p = ExoPlayer.Builder(this, renderersFactory)
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NONE)
@@ -912,27 +933,69 @@ class MusicService : Service() {
         } else StatsStore.DEFAULT_FOLDER_KEY to StatsStore.DEFAULT_FOLDER_NAME
     }
 
+    /** Stable key/name for the currently selected audio file, preserved across restarts. */
+    private fun currentTrackInfo(): Pair<String, String> {
+        val track = trackList.getOrNull(activeIndex) ?: return "" to ""
+        val identity = track.sortKey.ifEmpty { track.filePath.ifEmpty { track.uri?.toString().orEmpty() } }
+        if (identity.isEmpty()) return "" to ""
+        val key = "${track.folderKey}|$identity"
+        return key to track.displayName.ifEmpty { identity.substringAfterLast('/') }
+    }
+
     /**
-     * Flushes elapsed real playback time since the previous checkpoint and counts
-     * a folder play when playback starts or moves into a different folder.
+     * Flushes elapsed real playback time and detects one *complete* playback of
+     * the current file. Head-of-track state is persisted so a file finished over
+     * several schedule windows (or days) still counts exactly once.
      */
-    private fun flushStats(countFolderStart: Boolean = false) {
+    private fun flushStats(@Suppress("UNUSED_PARAMETER") countFolderStart: Boolean = false) {
         if (!::statsStore.isInitialized) return
         val now = System.currentTimeMillis()
         val (key, name) = currentFolder()
+        val (trackKey, trackName) = currentTrackInfo()
         val delta = if (isPlaying && statsLastWallMs > 0L) {
             (now - statsLastWallMs).coerceIn(0L, 6000L)
         } else 0L
-        val shouldCount = countFolderStart && isPlaying &&
-            (key != statsLastFolderKey || now - statsLastFolderPlayMs > 60_000L)
-        if (delta > 0L || shouldCount) {
-            statsStore.record(delta, key, name, shouldCount)
-            if (shouldCount) {
-                statsLastFolderKey = key
-                statsLastFolderPlayMs = now
+
+        var complete = false
+        if (isPlaying && exo != null && trackKey.isNotEmpty()) {
+            val pos = positionNow()
+            val duration = durationNow()
+            if (duration > 3000L) {
+                val state = statsStore.listenState()
+                if (state.trackKey != trackKey) {
+                    val fromHead = pos <= HEAD_TOLERANCE_MS
+                    statsStore.saveListenState(ListenState(trackKey, fromHead))
+                    lastTrackPosMs = pos
+                } else {
+                    var started = state.startedFromHead
+                    // Single-track loop: playback wrapped from the end back to the head.
+                    if (lastTrackPosMs > duration - END_TOLERANCE_MS && pos <= HEAD_TOLERANCE_MS) {
+                        started = true
+                    }
+                    if (started && pos >= duration - END_TOLERANCE_MS) {
+                        complete = true
+                        started = false
+                        DiagLog.add(this, "统计", "完整播完：$trackName")
+                    }
+                    if (started != state.startedFromHead) {
+                        statsStore.saveListenState(ListenState(trackKey, started))
+                    }
+                    lastTrackPosMs = pos
+                }
             }
         }
+        if (delta > 0L || complete) {
+            statsStore.record(delta, key, name, trackKey, trackName, complete)
+        }
         statsLastWallMs = if (isPlaying) now else 0L
+    }
+
+    /** Applies speaker gain immediately and persists it for future launches. */
+    fun setGainDb(db: Int) {
+        val safe = db.coerceIn(0, AudioGainProcessor.MAX_GAIN_DB)
+        store.gainDb = safe
+        gainProcessor?.setGainDb(safe)
+        DiagLog.add(this, "音量", "外放增益设为 +$safe dB")
     }
 
     private fun positionNow(): Long = try { exo?.currentPosition ?: 0L } catch (_: Exception) { 0L }
@@ -966,6 +1029,7 @@ class MusicService : Service() {
         ACTION_WINDOW_START -> "定时开始"
         ACTION_WINDOW_PAUSE -> "定时暂停"
         ACTION_GUARD_SYNC -> "守护同步"
+        ACTION_GAIN_SYNC -> "音量增益同步"
         ACTION_PLAY -> "播放"
         ACTION_PLAY_FROM_START -> "从头播放"
         ACTION_STOP -> "停止"
@@ -996,6 +1060,8 @@ class MusicService : Service() {
         private const val CHANNEL_ID = "english_player_channel"
         private const val NOTIFICATION_ID = 1
         private const val MAX_ERRORS = 5
+        private const val HEAD_TOLERANCE_MS = 2500L
+        private const val END_TOLERANCE_MS = 3500L
 
         @Volatile
         var isRunning: Boolean = false
@@ -1018,6 +1084,7 @@ class MusicService : Service() {
         const val ACTION_SEEK = "com.example.timedmusicplayer.action.SEEK"
         const val ACTION_STOP = "com.example.timedmusicplayer.action.STOP"
         const val ACTION_GUARD_SYNC = "com.example.timedmusicplayer.action.GUARD_SYNC"
+        const val ACTION_GAIN_SYNC = "com.example.timedmusicplayer.action.GAIN_SYNC"
         const val EXTRA_RESET = "extra_reset_position"
         const val EXTRA_INDEX = "extra_index"
         const val EXTRA_POSITION = "extra_position_ms"
