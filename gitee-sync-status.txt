@@ -1,16 +1,30 @@
-[gitee] start tag=v2.2 asset=taicang-english-player-2.2.apk size=7258966
+[gitee] start tag=v2.3 asset=taicang-english-player-2.3.apk size=7280546
 [gitee] token owner: artexlai
 [gitee] pushing branches...
 remote: Powered by [01;33mGITEE.COM [0m[1.1.27]        
-remote: Set trace flag f94686b6        
+remote: Set trace flag 7a4a6b8b        
 To https://gitee.com/artexlai/Taicang-English-Player.git
-   f8ac185..dbcc9a7  HEAD -> main
-   f8ac185..dbcc9a7  HEAD -> master
+ + 907a4d9...4353ee5 HEAD -> main (forced update)
+   dbcc9a7..4353ee5  HEAD -> master
 [gitee] pushing tag...
 remote: Powered by [01;33mGITEE.COM [0m[1.1.27]        
-remote: Set trace flag 034976ac        
+remote: Set trace flag f244d4b3        
 To https://gitee.com/artexlai/Taicang-English-Player.git
- + 6fc077e...dbcc9a7 v2.2 -> v2.2 (forced update)
-[gitee] release id: 1556129
+ * [new tag]         v2.3 -> v2.3
+[gitee] release v2.3 not found (try 1), creating...
+create release -> HTTP 201
+[gitee] release id: 1560122
+[gitee] attach attempt 1 (uploading 7280546 bytes)...
+curl: (28) Operation timed out after 60000 milliseconds with 0 bytes received
+[gitee] attach attempt 1 -> HTTP 000000 
+[gitee] attach attempt 2 (uploading 7280546 bytes)...
+curl: (28) Operation timed out after 60001 milliseconds with 0 bytes received
+[gitee] attach attempt 2 -> HTTP 000000 
+[gitee] attach attempt 3 (uploading 7280546 bytes)...
+curl: (28) Operation timed out after 60002 milliseconds with 0 bytes received
+[gitee] attach attempt 3 -> HTTP 000000 
+[gitee] attach attempt 4 (uploading 7280546 bytes)...
+curl: (28) Operation timed out after 60002 milliseconds with 0 bytes received
+[gitee] attach attempt 4 -> HTTP 000000 
 [gitee] asset already present
-Gitee mirror synced: artexlai/Taicang-English-Player v2.2 taicang-english-player-2.2.apk
+Gitee mirror synced: artexlai/Taicang-English-Player v2.3 taicang-english-player-2.3.apk
